@@ -1,13 +1,9 @@
 {
   "expo": {
-    "name": "HRMS Organisation",
-    "slug": "hrms-organisation",
-    "version": "1.0.0",
-    "orientation": "portrait",
-    "userInterfaceStyle": "light",
-    "newArchEnabled": true,
-    "web": {
-      "bundler": "metro"
+    "name": "HRMS1",
+    "slug": "hrms1",
+    "experiments": {
+      "baseUrl": "/HRMS1"
     }
   }
 }
