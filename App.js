@@ -39,9 +39,8 @@ const MONTH = 'November 2026';
 const WORKSPACE_STORAGE_KEY = 'hrms-organisation-workspace-v1';
 const HOLIDAY_CATEGORIES = ['Government', 'Public', 'Company', 'Festival'];
 const ADMIN_MODULE_PERMISSIONS = [
-  { key: 'attendance', label: 'Attendance Management', description: 'Assigned employee attendance, punches, breaks, and reports.' },
-  { key: 'payroll', label: 'Payroll Management', description: 'Assigned payroll details, payslips, reports, and changes for Super Admin approval.' },
-  { key: 'loans', label: 'Loan Management', description: 'View loan balances and repayment history for the assigned team.' },
+  { key: 'payroll', label: 'Payroll (includes Loans)', description: 'Assigned payroll details, payslips, reports, loan balances, and changes for Super Admin approval.' },
+  { key: 'attendance', label: 'Attendance (includes Overtime)', description: 'Assigned employee attendance, punches, breaks, overtime, leave records, and reports.' },
 ];
 const MotionContext = React.createContext(false);
 const MAX_EMPLOYEE_IMPORT_FILE_SIZE = 10 * 1024 * 1024;
@@ -70,6 +69,7 @@ const EMPLOYEE_IMPORT_FIELDS = [
   { key: 'accountType', label: 'Account Type', aliases: ['account type', 'bank account type'] },
 ];
 const EMPLOYEE_EXPORT_COLUMNS = [
+  ['Employee ID', (employee) => displayEmployeeId(employee)],
   ['Employee Name', (employee) => employee.name],
   ['Email', (employee) => employee.email],
   ['Phone', (employee) => employee.phone],
@@ -114,6 +114,72 @@ const withDemoPayrollDeductions = (person) => {
 };
 const SUPER_ADMIN = { email: 'rahul@gmail.com', password: 'rahul123!', name: 'Rahul' };
 const initialSuperAdmins = [{ id: 'sa1', ...SUPER_ADMIN }];
+
+const formatEmployeeCode = (num) => `EMP${String(num).padStart(3, '0')}`;
+const employeeCodeNumber = (code) => {
+  const match = String(code || '').trim().match(/^EMP(\d+)$/i);
+  return match ? Number(match[1]) : 0;
+};
+const displayEmployeeId = (employee) => employee?.employeeCode || employee?.id || '—';
+const assignMissingEmployeeCodes = (employeeList = [], minNextSeq = 1) => {
+  const used = new Set();
+  let maxNum = Math.max(0, Number(minNextSeq) - 1);
+  employeeList.forEach((employee) => {
+    const code = String(employee?.employeeCode || '').trim().toUpperCase();
+    const num = employeeCodeNumber(code);
+    if (num > 0 && !used.has(code)) {
+      used.add(code);
+      if (num > maxNum) maxNum = num;
+    }
+  });
+  const normalized = employeeList.map((employee) => {
+    const existingCode = String(employee?.employeeCode || '').trim().toUpperCase();
+    const existingNum = employeeCodeNumber(existingCode);
+    if (existingNum > 0 && used.has(existingCode)) {
+      return employee.employeeCode === existingCode ? employee : { ...employee, employeeCode: existingCode };
+    }
+    let nextNum = maxNum + 1;
+    while (used.has(formatEmployeeCode(nextNum))) nextNum += 1;
+    const assigned = formatEmployeeCode(nextNum);
+    used.add(assigned);
+    maxNum = nextNum;
+    return { ...employee, employeeCode: assigned };
+  });
+  return { employees: normalized, nextSeq: maxNum + 1 };
+};
+
+const formatAdminCode = (num) => `ADM${String(num).padStart(3, '0')}`;
+const adminCodeNumber = (code) => {
+  const match = String(code || '').trim().match(/^ADM(\d+)$/i);
+  return match ? Number(match[1]) : 0;
+};
+const displayAdminId = (admin) => admin?.adminCode || admin?.id || '—';
+const assignMissingAdminCodes = (adminList = [], minNextSeq = 1) => {
+  const used = new Set();
+  let maxNum = Math.max(0, Number(minNextSeq) - 1);
+  adminList.forEach((admin) => {
+    const code = String(admin?.adminCode || '').trim().toUpperCase();
+    const num = adminCodeNumber(code);
+    if (num > 0 && !used.has(code)) {
+      used.add(code);
+      if (num > maxNum) maxNum = num;
+    }
+  });
+  const normalized = adminList.map((admin) => {
+    const existingCode = String(admin?.adminCode || '').trim().toUpperCase();
+    const existingNum = adminCodeNumber(existingCode);
+    if (existingNum > 0 && used.has(existingCode)) {
+      return admin.adminCode === existingCode ? admin : { ...admin, adminCode: existingCode };
+    }
+    let nextNum = maxNum + 1;
+    while (used.has(formatAdminCode(nextNum))) nextNum += 1;
+    const assigned = formatAdminCode(nextNum);
+    used.add(assigned);
+    maxNum = nextNum;
+    return { ...admin, adminCode: assigned };
+  });
+  return { admins: normalized, nextSeq: maxNum + 1 };
+};
 
 const initialEmployees = [
   { id: 'e1', name: 'Jeevan', email: 'ava@northstar.demo', phone: '+1 555 0101', dob: '1995-04-12', gender: 'Male', residentialAddress: '14 Indiranagar 2nd Stage, Bengaluru, Karnataka 560038', emergencyContact: 'Ramesh Rao · +91 98450 11223', aadhaarNumber: '4123 8901 2345', panNumber: 'ABCDE1234F', bankDetails: { accountHolderName: 'Jeevan', bankName: 'HDFC Bank', accountNumber: '50100234567891', ifscCode: 'HDFC0000142', branchName: 'Indiranagar, Bengaluru', accountType: 'Savings' }, title: 'Product Designer', department: 'Product', adminId: 'a1', shift: '09:00 – 17:00', attendance: 'Present', punchIn: '08:54', punchOut: '17:08', breakIn: '12:30', breakOut: '13:00', leaves: [{ type: 'Annual', days: 1 }], base: 15000, overtime: 140, esi: 52, pf: 260, paid: false },
@@ -273,6 +339,18 @@ const replaceAttendanceRecord = (history, record) => [
   ...(Array.isArray(history) ? history : []).filter((item) => item.date !== record.date),
   record,
 ];
+const isValidPersonName = (value) => /^[A-Za-z]+(?:\s+[A-Za-z]+)*$/.test(String(value || '').trim());
+const isValidIndianPhone = (value) => /^\d{10}$/.test(String(value || '').trim());
+const normalizeAadhaar = (value) => String(value || '').replace(/\s+/g, '');
+const isValidAadhaar = (value) => /^\d{12}$/.test(normalizeAadhaar(value));
+const isValidPan = (value) => /^[A-Z]{5}\d{4}[A-Z]$/.test(String(value || '').trim().toUpperCase());
+const isValidPinCode = (value) => /^\d{6}$/.test(String(value || '').trim());
+const isValidResidentialAddress = (value) => /^(?=.*[A-Za-z0-9])[A-Za-z0-9\s,./#&()'-]{5,}$/.test(String(value || '').trim());
+const isValidBankAccountNumber = (value) => /^\d{9,18}$/.test(String(value || '').trim());
+const isValidIfscCode = (value) => /^[A-Z]{4}0[A-Z0-9]{6}$/.test(String(value || '').trim().toUpperCase());
+const isValidBankName = (value) => /^[A-Za-z][A-Za-z\s.&'-]*$/.test(String(value || '').trim());
+const isValidBranchName = (value) => /^(?=.*[A-Za-z0-9])[A-Za-z0-9\s,.'&-]+$/.test(String(value || '').trim());
+
 const paymentValidationError = (method, details = {}) => {
   if (!['NEFT', 'UPI', 'Cash'].includes(method)) return 'Select a salary payment method.';
   const paymentDate = String(details.paymentDate || '');
@@ -280,9 +358,9 @@ const paymentValidationError = (method, details = {}) => {
   const parsedDate = dateParts.length === 3 ? new Date(dateParts[0], dateParts[1] - 1, dateParts[2]) : null;
   if (!parsedDate || parsedDate.getFullYear() !== dateParts[0] || parsedDate.getMonth() !== dateParts[1] - 1 || parsedDate.getDate() !== dateParts[2]) return 'Enter a valid payment date in YYYY-MM-DD format.';
   if (method === 'NEFT') {
-    if (!details.accountHolder?.trim() || !details.bankName?.trim()) return 'Enter the NEFT account holder and bank name.';
-    if (!/^\d{6,20}$/.test(String(details.accountNumber || ''))) return 'Enter a valid NEFT account number (6–20 digits).';
-    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(String(details.ifsc || '').trim().toUpperCase())) return 'Enter a valid 11-character IFSC code.';
+    if (!isValidPersonName(details.accountHolder) || !isValidBankName(details.bankName)) return 'Enter a valid NEFT account holder name (letters and spaces only) and bank name.';
+    if (!isValidBankAccountNumber(details.accountNumber)) return 'Enter a valid NEFT account number (9–18 digits).';
+    if (!isValidIfscCode(details.ifsc)) return 'Enter a valid 11-character IFSC code (e.g. HDFC0001234).';
     if (!/^[A-Z0-9-]{6,30}$/i.test(String(details.transactionReference || '').trim())) return 'Enter the NEFT UTR / transaction reference.';
   }
   if (method === 'UPI') {
@@ -462,11 +540,148 @@ const buildAttendanceReportHtml = ({ employee, monthLabel, filename, rows, summa
   </style></head><body>
     <header><div class="brand"><div class="mark">H</div><div>HRMS Organisation</div></div><div class="period">${escapeHtml(monthLabel)}</div></header>
     <h1>Monthly attendance report</h1>
-    <p class="meta"><strong>${escapeHtml(employee.name)}</strong> · Employee ID: ${escapeHtml(employee.id)} · ${escapeHtml(employee.department || 'Department not recorded')} · ${escapeHtml(employee.title || 'Designation not recorded')}</p>
+    <p class="meta"><strong>${escapeHtml(employee.name)}</strong> · Employee ID: ${escapeHtml(displayEmployeeId(employee))} · ${escapeHtml(employee.department || 'Department not recorded')} · ${escapeHtml(employee.title || 'Designation not recorded')}</p>
     <section class="summary">${summaryHtml}</section>
     <table><thead><tr><th>Date</th><th>Day</th><th>Attendance status</th><th>Check-in</th><th>Check-out</th><th>Working hours</th></tr></thead><tbody>${rowHtml}</tbody></table>
-    <footer>Working hours subtract recorded break and lunch intervals. “No record” means no daily attendance entry is stored.</footer>
   </body></html>`;
+};
+
+const pdfAscii = (value) => String(value ?? '')
+  .replace(/₹/g, 'INR ')
+  .replace(/[–—]/g, '-')
+  .replace(/·/g, '|')
+  .replace(/[^\x20-\x7E]/g, ' ');
+
+const pdfEscape = (value) => pdfAscii(value)
+  .replace(/\\/g, '\\\\')
+  .replace(/\(/g, '\\(')
+  .replace(/\)/g, '\\)');
+
+const pdfClip = (value, maxChars) => {
+  const clean = pdfAscii(value).trim();
+  return clean.length > maxChars ? `${clean.slice(0, Math.max(1, maxChars - 3))}...` : clean;
+};
+
+const buildPayrollReportPdfBytes = ({ orgName, title, metaLines, columns, rows, summaryLines }) => {
+  const pageWidth = 842;
+  const pageHeight = 595;
+  const marginX = 28;
+  const bottomLimit = 44;
+  const tableWidth = columns.reduce((sum, col) => sum + col.width, 0);
+  const headerHeight = 24;
+  const rowHeight = 20;
+
+  const pages = [];
+  let cmds = [];
+  let y = 560;
+
+  const drawText = (x, yPos, text, font = 'F1', size = 9, rgb = '0.09 0.17 0.30') => {
+    cmds.push(`BT /${font} ${size} Tf ${rgb} rg 1 0 0 1 ${x.toFixed(1)} ${yPos.toFixed(1)} Tm (${pdfEscape(text)}) Tj ET`);
+  };
+  const drawRect = (x, yBottom, w, h, fillRgb, strokeRgb = '0.85 0.88 0.92') => {
+    cmds.push(`q ${fillRgb} rg ${strokeRgb} RG 0.6 w ${x.toFixed(1)} ${yBottom.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)} re B Q`);
+  };
+  const drawTableHeader = () => {
+    drawRect(marginX, y - headerHeight, tableWidth, headerHeight, '0.94 0.96 0.99');
+    let cx = marginX;
+    columns.forEach((col) => {
+      cmds.push(`q 0.85 0.88 0.92 RG 0.6 w ${cx.toFixed(1)} ${(y - headerHeight).toFixed(1)} m ${cx.toFixed(1)} ${y.toFixed(1)} l S Q`);
+      drawText(cx + 4, y - 15, pdfClip(col.label, col.maxChars), 'F2', 8, '0.25 0.31 0.43');
+      cx += col.width;
+    });
+    y -= headerHeight;
+  };
+  const startNewPage = (continued = false) => {
+    if (cmds.length) pages.push(cmds.join('\n'));
+    cmds = [];
+    y = 560;
+    drawText(marginX, y, orgName, 'F2', 14, '0.15 0.39 0.92');
+    y -= 18;
+    drawText(marginX, y, continued ? `${title} (Continued)` : title, 'F2', 12, '0.09 0.17 0.30');
+    y -= 15;
+    if (!continued) {
+      metaLines.forEach((line) => {
+        drawText(marginX, y, line, 'F1', 8.5, '0.35 0.41 0.52');
+        y -= 12;
+      });
+      y -= 6;
+    } else {
+      y -= 4;
+    }
+    drawTableHeader();
+  };
+
+  startNewPage(false);
+  rows.forEach((row, rowIndex) => {
+    if (y - rowHeight < bottomLimit + 28) startNewPage(true);
+    const fill = rowIndex % 2 === 1 ? '0.98 0.99 1.00' : '1.00 1.00 1.00';
+    drawRect(marginX, y - rowHeight, tableWidth, rowHeight, fill);
+    let cx = marginX;
+    columns.forEach((col, colIndex) => {
+      cmds.push(`q 0.89 0.91 0.94 RG 0.5 w ${cx.toFixed(1)} ${(y - rowHeight).toFixed(1)} m ${cx.toFixed(1)} ${y.toFixed(1)} l S Q`);
+      drawText(cx + 4, y - 13.5, pdfClip(row[colIndex], col.maxChars), col.bold ? 'F2' : 'F1', 8, '0.09 0.17 0.30');
+      cx += col.width;
+    });
+    y -= rowHeight;
+  });
+
+  if (summaryLines.length) {
+    const summaryHeight = 14 + summaryLines.length * 14;
+    if (y - summaryHeight < bottomLimit) {
+      pages.push(cmds.join('\n'));
+      cmds = [];
+      y = 560;
+    } else {
+      y -= 12;
+    }
+    drawRect(marginX, y - summaryHeight, tableWidth, summaryHeight, '0.94 0.96 1.00', '0.78 0.85 0.96');
+    let sy = y - 15;
+    summaryLines.forEach((line, idx) => {
+      drawText(marginX + 10, sy, line, idx === summaryLines.length - 1 ? 'F2' : 'F1', 9, idx === summaryLines.length - 1 ? '0.15 0.39 0.92' : '0.09 0.17 0.30');
+      sy -= 14;
+    });
+  }
+
+  drawText(marginX, 24, `${orgName} | Generated on ${localDateKey()}`, 'F1', 7.5, '0.45 0.50 0.60');
+  pages.push(cmds.join('\n'));
+
+  const objects = [];
+  const addObj = (body) => {
+    objects.push(body);
+    return objects.length;
+  };
+  const catalogId = addObj('');
+  const pagesId = addObj('');
+  const fontRegularId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  const fontBoldId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
+
+  const pageIds = pages.map((streamContent) => {
+    const contentId = addObj(`<< /Length ${streamContent.length} >>\nstream\n${streamContent}\nendstream`);
+    return addObj(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /Font << /F1 ${fontRegularId} 0 R /F2 ${fontBoldId} 0 R >> >> /Contents ${contentId} 0 R >>`);
+  });
+
+  objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
+  objects[pagesId - 1] = `<< /Type /Pages /Kids [${pageIds.map((pid) => `${pid} 0 R`).join(' ')}] /Count ${pageIds.length} >>`;
+
+  const encoder = new TextEncoder();
+  const chunks = ['%PDF-1.4\n'];
+  const offsets = [0];
+  let byteOffset = encoder.encode(chunks[0]).length;
+
+  objects.forEach((body, idx) => {
+    offsets.push(byteOffset);
+    const objStr = `${idx + 1} 0 obj\n${body}\nendobj\n`;
+    chunks.push(objStr);
+    byteOffset += encoder.encode(objStr).length;
+  });
+
+  const xrefOffset = byteOffset;
+  chunks.push(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`);
+  for (let i = 1; i <= objects.length; i += 1) {
+    chunks.push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+  }
+  chunks.push(`trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`);
+  return encoder.encode(chunks.join(''));
 };
 const lateByMinutes = (punchIn, shift) => {
   const shiftStart = String(shift || '').match(/\b([01]?\d|2[0-3]):[0-5]\d\b/);
@@ -764,7 +979,8 @@ const adminPermissions = (admin) => {
   const savedPermissions = Array.isArray(admin?.modulePermissions)
     ? admin.modulePermissions
     : admin?.accessModule === 'payroll' ? ['payroll'] : admin ? ['attendance'] : [];
-  return [...new Set(savedPermissions.filter((permission) => ADMIN_MODULE_PERMISSIONS.some((module) => module.key === permission)))];
+  const mapped = savedPermissions.map((permission) => (permission === 'loans' ? 'payroll' : permission));
+  return [...new Set(mapped.filter((permission) => ADMIN_MODULE_PERMISSIONS.some((module) => module.key === permission)))];
 };
 const normalizeAdminPermissions = (admin) => ({
   ...admin,
@@ -939,6 +1155,297 @@ function Field({ label, value, onChangeText, placeholder, secureTextEntry, keybo
   );
 }
 
+/**
+ * Date input with an inline collapsible calendar & year picker
+ * that works consistently across web, iOS, and Android.
+ */
+function DatePickerField({
+  label,
+  value,
+  onChangeText,
+  placeholder = 'YYYY-MM-DD',
+  maxDate,
+  defaultDate,
+  minYear = 1940,
+  maxYearOffset = 0,
+  calendarLabel = 'date',
+}) {
+  const [open, setOpen] = useState(false);
+  const [pickingYear, setPickingYear] = useState(false);
+
+  const parseDateOrDefault = (dateStr) => {
+    if (isValidLocalDateKey(dateStr)) {
+      const [y, m] = dateStr.split('-').map(Number);
+      return new Date(y, m - 1, 1);
+    }
+    if (isValidLocalDateKey(defaultDate)) {
+      const [y, m] = defaultDate.split('-').map(Number);
+      return new Date(y, m - 1, 1);
+    }
+    return new Date(1995, 0, 1);
+  };
+
+  const [viewDate, setViewDate] = useState(() => parseDateOrDefault(value));
+
+  const toggleCalendar = () => {
+    if (!open) {
+      setViewDate(parseDateOrDefault(value));
+      setPickingYear(false);
+    }
+    setOpen((prev) => !prev);
+  };
+
+  const viewYear = viewDate.getFullYear();
+  const viewMonth = viewDate.getMonth();
+  const maxYear = isValidLocalDateKey(maxDate)
+    ? Number(maxDate.slice(0, 4))
+    : new Date().getFullYear() + maxYearOffset;
+  const years = Array.from({ length: Math.max(1, maxYear - minYear + 1) }, (_, index) => maxYear - index);
+  const weeks = calendarWeeks(viewDate);
+
+  const shiftMonth = (offset) => {
+    setViewDate(new Date(viewYear, viewMonth + offset, 1));
+  };
+
+  const selectYear = (year) => {
+    setViewDate(new Date(year, viewMonth, 1));
+    setPickingYear(false);
+  };
+
+  return (
+    <View>
+      <Field
+        label={label}
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={placeholder}
+        trailingAction={
+          <Pressable
+            onPress={toggleCalendar}
+            style={styles.passwordVisibility}
+            accessibilityRole="button"
+            accessibilityLabel={open ? `Close ${calendarLabel} calendar` : `Open ${calendarLabel} calendar`}
+          >
+            <Text style={styles.passwordVisibilityText}>{open ? 'Close' : 'Calendar'}</Text>
+          </Pressable>
+        }
+      />
+      {open && (
+        <View style={styles.dobCalendarCard}>
+          <View style={styles.dobCalendarHeader}>
+            <Button title="‹" variant="outline" small onPress={() => shiftMonth(-1)} />
+            <Pressable
+              onPress={() => setPickingYear((prev) => !prev)}
+              style={styles.dobYearToggle}
+              accessibilityRole="button"
+              accessibilityLabel="Select birth year"
+            >
+              <Text style={styles.dobCalendarTitle}>
+                {viewDate.toLocaleString('en-US', { month: 'long', year: 'numeric' })}
+              </Text>
+              <Text style={styles.dobYearToggleHint}>{pickingYear ? 'Days ▾' : 'Year ▾'}</Text>
+            </Pressable>
+            <Button title="›" variant="outline" small onPress={() => shiftMonth(1)} />
+          </View>
+          {pickingYear ? (
+            <ScrollView style={styles.dobYearScroll} nestedScrollEnabled>
+              <View style={styles.dobYearGrid}>
+                {years.map((year) => {
+                  const active = year === viewYear;
+                  return (
+                    <Pressable
+                      key={year}
+                      onPress={() => selectYear(year)}
+                      style={[styles.dobYearCell, active && styles.dobYearCellActive]}
+                    >
+                      <Text style={[styles.dobYearText, active && styles.dobYearTextActive]}>{year}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          ) : (
+            <>
+              <View style={styles.calendarWeek}>
+                {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => (
+                  <Text key={day} style={styles.calendarWeekday}>{day}</Text>
+                ))}
+              </View>
+              {weeks.map((week, weekIndex) => (
+                <View key={`dob-week-${weekIndex}`} style={styles.calendarWeek}>
+                  {week.map((day, dayIndex) => {
+                    if (!day) return <View key={`dob-blank-${weekIndex}-${dayIndex}`} style={styles.dobDayBlank} />;
+                    const dateKey = localDateKey(new Date(viewYear, viewMonth, day));
+                    const isSelected = value === dateKey;
+                    const isDisabled = Boolean(maxDate && dateKey > maxDate);
+                    return (
+                      <Pressable
+                        key={dateKey}
+                        disabled={isDisabled}
+                        onPress={() => {
+                          onChangeText(dateKey);
+                          setOpen(false);
+                        }}
+                        style={[
+                          styles.dobDayCell,
+                          isSelected && styles.dobDaySelected,
+                          isDisabled && styles.dobDayDisabled,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.dobDayText,
+                            isSelected && styles.dobDayTextSelected,
+                            isDisabled && styles.dobDayTextDisabled,
+                          ]}
+                        >
+                          {day}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ))}
+            </>
+          )}
+        </View>
+      )}
+    </View>
+  );
+}
+
+function DobPickerField({ label, value, onChangeText, maxDate }) {
+  return (
+    <DatePickerField
+      label={label}
+      value={value}
+      onChangeText={onChangeText}
+      maxDate={maxDate}
+      calendarLabel="date of birth"
+    />
+  );
+}
+
+/**
+ * Searchable dropdown for selecting loan recipients:
+ * multi-select with removable chips for Employees, single-select for Admins.
+ */
+function LoanRecipientPicker({ personType, people = [], selectedIds = [], onChangeSelectedIds, loanBalanceFn }) {
+  const isEmployee = personType !== 'admin';
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    setOpen(false);
+    setQuery('');
+  }, [personType]);
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const idLabel = (person) => (isEmployee ? displayEmployeeId(person) : displayAdminId(person));
+  const filtered = people.filter((person) => {
+    if (!normalizedQuery) return true;
+    return `${person.name} ${idLabel(person)}`.toLowerCase().includes(normalizedQuery);
+  });
+  const selectedPeople = people.filter((person) => selectedIds.includes(person.id));
+
+  const togglePerson = (person) => {
+    if (isEmployee) {
+      if (selectedIds.includes(person.id)) {
+        onChangeSelectedIds(selectedIds.filter((selectedId) => selectedId !== person.id));
+      } else {
+        onChangeSelectedIds([...selectedIds, person.id]);
+      }
+    } else {
+      onChangeSelectedIds([person.id]);
+      setOpen(false);
+    }
+  };
+
+  const removeSelected = (personId) => {
+    onChangeSelectedIds(selectedIds.filter((selectedId) => selectedId !== personId));
+  };
+
+  return (
+    <View style={styles.field}>
+      <Text style={styles.fieldLabel}>{isEmployee ? 'Select Employee' : 'Select Admin'}</Text>
+      {!!selectedPeople.length && (
+        <View style={styles.selectedChipsWrap}>
+          {selectedPeople.map((person) => (
+            <View key={person.id} style={styles.selectedChip}>
+              <Text style={styles.selectedChipText}>{person.name} · {idLabel(person)}</Text>
+              <Pressable
+                onPress={() => removeSelected(person.id)}
+                style={styles.selectedChipRemove}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${person.name}`}
+              >
+                <Text style={styles.selectedChipRemoveText}>✕</Text>
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      )}
+      <Pressable
+        onPress={() => setOpen((current) => !current)}
+        style={styles.selectControl}
+        accessibilityRole="button"
+      >
+        <Text numberOfLines={1} style={styles.selectControlText}>
+          {selectedPeople.length
+            ? isEmployee
+              ? `${selectedPeople.length} employee(s) selected`
+              : `${selectedPeople[0].name} · ${idLabel(selectedPeople[0])}`
+            : isEmployee ? 'Select Employee...' : 'Select Admin...'}
+        </Text>
+        <Text style={styles.selectControlArrow}>{open ? '⌃' : '⌄'}</Text>
+      </Pressable>
+      {open && (
+        <View style={styles.inlineDropdownPanel}>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder={isEmployee ? 'Search by employee name or ID (e.g. EMP001)' : 'Search by admin name or ID'}
+            placeholderTextColor="#98A2B3"
+            style={styles.inlineDropdownSearch}
+          />
+          <ScrollView style={styles.inlineDropdownList} nestedScrollEnabled showsVerticalScrollIndicator>
+            {filtered.map((person) => {
+              const selected = selectedIds.includes(person.id);
+              const hasActiveLoan = loanBalanceFn(person) > 0;
+              return (
+                <Pressable
+                  key={person.id}
+                  disabled={hasActiveLoan}
+                  onPress={() => togglePerson(person)}
+                  style={[
+                    styles.selectOption,
+                    selected && styles.selectOptionActive,
+                    hasActiveLoan && styles.inlineDropdownOptionDisabled,
+                  ]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.selectOptionText, selected && styles.selectOptionTextActive, hasActiveLoan && styles.disabledText]}>
+                      {person.name} · {idLabel(person)}
+                    </Text>
+                  </View>
+                  {hasActiveLoan ? (
+                    <Badge tone="amber">Active loan</Badge>
+                  ) : (
+                    <Text style={[styles.inlineDropdownCheck, selected && styles.inlineDropdownCheckActive]}>
+                      {selected ? '✓' : ''}
+                    </Text>
+                  )}
+                </Pressable>
+              );
+            })}
+            {!filtered.length && <Empty text={`No matching ${isEmployee ? 'employees' : 'admins'} found.`} />}
+          </ScrollView>
+        </View>
+      )}
+    </View>
+  );
+}
+
 function PaymentMethodFields({ method, details = {}, amount, onMethodChange, onDetailsChange, bankDetails, onBankDetailsUpdate }) {
   const update = (field, value) => onDetailsChange({ ...details, [field]: value });
   const [neftEditing, setNeftEditing] = React.useState(false);
@@ -976,40 +1483,66 @@ function PaymentMethodFields({ method, details = {}, amount, onMethodChange, onD
       <Text style={styles.fieldLabel}>Payment method</Text>
       <View style={styles.choiceRow}>{['NEFT', 'UPI', 'Cash'].map((option) => <Pressable key={option} onPress={() => { onMethodChange(option); setNeftEditing(false); }} style={[styles.choice, method === option && styles.choiceActive]}><Text style={[styles.choiceText, method === option && styles.choiceTextActive]}>{option}</Text></Pressable>)}</View>
       {amount !== undefined && amount !== null && <Text style={styles.calculatedNet}>Payment amount: {money(amount)}</Text>}
-      {!!method && <Field label="Payment date · YYYY-MM-DD" value={details.paymentDate || ''} onChangeText={(value) => update('paymentDate', value)} placeholder={currentDate()} />}
+      {!!method && (
+        <DatePickerField
+          label="Payment date · YYYY-MM-DD"
+          value={details.paymentDate || ''}
+          onChangeText={(value) => update('paymentDate', value)}
+          placeholder={currentDate()}
+          defaultDate={currentDate()}
+          minYear={2020}
+          maxYearOffset={2}
+          calendarLabel="payment date"
+        />
+      )}
       {method === 'NEFT' && <>
-        <Text style={styles.bodyText}>Complete the bank transfer using these beneficiary details, then enter its UTR reference.</Text>
-        {!neftEditing && bankDetails && (
-          <View style={styles.neftAutofillBox}>
-            <Text style={styles.neftAutofillLabel}>AUTO-FILLED FROM PROFILE</Text>
-            <Text style={styles.bodyText}>Account holder: {bankDetails.accountHolderName || '—'}</Text>
-            <Text style={styles.bodyText}>Bank: {bankDetails.bankName || '—'}</Text>
-            <Text style={styles.bodyText}>Account number: {bankDetails.accountNumber || '—'}</Text>
-            <Text style={styles.bodyText}>IFSC: {bankDetails.ifscCode || '—'}</Text>
-            <Text style={styles.bodyText}>Branch: {bankDetails.branchName || '—'}</Text>
-            <Pressable onPress={() => setNeftEditing(true)} style={styles.neftEditBtn}>
-              <Text style={styles.neftEditBtnText}>✏ Edit bank details</Text>
-            </Pressable>
+        <View style={styles.neftAutofillBox}>
+          <View style={styles.neftCardHeader}>
+            <Text style={styles.neftAutofillLabel}>Bank Transfer Details</Text>
+            {!neftEditing && bankDetails && (
+              <Pressable onPress={() => setNeftEditing(true)} style={styles.neftEditBtn} accessibilityRole="button">
+                <Text style={styles.neftEditBtnText}>✏ Edit bank details</Text>
+              </Pressable>
+            )}
           </View>
-        )}
-        {(neftEditing || !bankDetails) && <>
-          <Field label="Account holder" value={details.accountHolder || ''} onChangeText={(value) => update('accountHolder', value)} />
-          <Field label="Bank name" value={details.bankName || ''} onChangeText={(value) => update('bankName', value)} />
-          <Field label="Account number" value={details.accountNumber || ''} onChangeText={(value) => update('accountNumber', value)} keyboardType="numeric" />
-          <Field label="IFSC code" value={details.ifsc || ''} onChangeText={(value) => update('ifsc', value.toUpperCase())} />
-          <Field label="Branch name" value={details.branchName || ''} onChangeText={(value) => update('branchName', value)} />
-          {neftEditing && onBankDetailsUpdate && (
-            <View style={styles.rowActions}>
-              <Pressable onPress={handleSaveNeftEdit} style={[styles.button, styles.button_soft, styles.buttonSmall]}>
-                <Text style={[styles.buttonText, styles.buttonText_soft, styles.buttonTextSmall]}>Save & update profile bank</Text>
-              </Pressable>
-              <Pressable onPress={() => setNeftEditing(false)} style={[styles.button, styles.button_outline, styles.buttonSmall]}>
-                <Text style={[styles.buttonText, styles.buttonText_outline, styles.buttonTextSmall]}>Cancel</Text>
-              </Pressable>
+          {!neftEditing && bankDetails ? (
+            <View style={styles.neftDetailsList}>
+              {[
+                ['Account Holder Name', bankDetails.accountHolderName || '—'],
+                ['Bank Name', bankDetails.bankName || '—'],
+                ['Account Number', bankDetails.accountNumber || '—'],
+                ['IFSC Code', bankDetails.ifscCode || '—'],
+                ['Branch Name', bankDetails.branchName || '—'],
+              ].map(([rowLabel, rowValue], index, rows) => (
+                <View key={rowLabel} style={[styles.neftDetailRow, index === rows.length - 1 && styles.neftDetailRowLast]}>
+                  <Text style={styles.neftDetailLabel}>{rowLabel}</Text>
+                  <Text style={styles.neftDetailValue}>{rowValue}</Text>
+                </View>
+              ))}
+            </View>
+          ) : (
+            <View style={styles.neftEditFields}>
+              <Field label="Account holder" value={details.accountHolder || ''} onChangeText={(value) => update('accountHolder', value)} />
+              <Field label="Bank name" value={details.bankName || ''} onChangeText={(value) => update('bankName', value)} />
+              <Field label="Account number" value={details.accountNumber || ''} onChangeText={(value) => update('accountNumber', value)} keyboardType="numeric" />
+              <Field label="IFSC code" value={details.ifsc || ''} onChangeText={(value) => update('ifsc', value.toUpperCase())} />
+              <Field label="Branch name" value={details.branchName || ''} onChangeText={(value) => update('branchName', value)} />
+              {neftEditing && onBankDetailsUpdate && (
+                <View style={styles.rowActions}>
+                  <Pressable onPress={handleSaveNeftEdit} style={[styles.button, styles.button_soft, styles.buttonSmall]}>
+                    <Text style={[styles.buttonText, styles.buttonText_soft, styles.buttonTextSmall]}>Save & update profile bank</Text>
+                  </Pressable>
+                  <Pressable onPress={() => setNeftEditing(false)} style={[styles.button, styles.button_outline, styles.buttonSmall]}>
+                    <Text style={[styles.buttonText, styles.buttonText_outline, styles.buttonTextSmall]}>Cancel</Text>
+                  </Pressable>
+                </View>
+              )}
             </View>
           )}
-        </>}
-        <Field label="UTR / transaction reference" value={details.transactionReference || ''} onChangeText={(value) => update('transactionReference', value)} />
+        </View>
+        <View style={styles.neftUtrWrap}>
+          <Field label="UTR / transaction reference" value={details.transactionReference || ''} onChangeText={(value) => update('transactionReference', value)} />
+        </View>
       </>}
       {method === 'UPI' && <>
         <Text style={styles.bodyText}>Complete the UPI transfer outside this demo, then record its transaction reference.</Text>
@@ -1024,7 +1557,6 @@ function PaymentMethodFields({ method, details = {}, amount, onMethodChange, onD
         <Field label="Receipt / voucher number" value={details.receiptNumber || ''} onChangeText={(value) => update('receiptNumber', value)} />
         <Field label="Cash payment notes (optional)" value={details.notes || ''} onChangeText={(value) => update('notes', value)} />
       </>}
-      <Text style={styles.caption}>This prototype records payment instructions and references only; it does not initiate NEFT or UPI transfers.</Text>
     </View>
   );
 }
@@ -1079,16 +1611,26 @@ function App() {
   const initialAttendanceDate = isValidLocalDateKey(savedAttendanceDate) ? savedAttendanceDate : localDateKey();
   const [liveDate, setLiveDate] = useState(localDateKey());
   const [superAdmins] = useState(initialSuperAdmins);
-  const [admins, setAdmins] = useState(savedWorkspace
-    ? savedWorkspace.admins.map((admin) => normalizeAdminPermissions(normalizePayrollPerson(normalizeAccountStatus(
-      migratePayrollDefaults ? withDemoPayrollDeductions(addMissingDemoPersonalAndBank(admin, initialAdmins)) : addMissingDemoPersonalAndBank(admin, initialAdmins),
-    ))))
-    : initialAdmins.map((admin) => normalizeAdminPermissions(normalizePayrollPerson(normalizeAccountStatus(admin)))));
-  const [employees, setEmployees] = useState(savedWorkspace
-    ? savedWorkspace.employees.map((employee) => normalizePayrollPerson(normalizeAccountStatus(
-      migratePayrollDefaults ? withDemoPayrollDeductions(addMissingDemoHistory(employee, savedWorkspace.admins)) : addMissingDemoHistory(employee, savedWorkspace.admins),
-    )))
-    : initialEmployeesWithDemoHistory.map((employee) => normalizePayrollPerson(normalizeAccountStatus(employee))));
+  const [initialAdminSetup] = useState(() => {
+    const rawAdmins = savedWorkspace
+      ? savedWorkspace.admins.map((admin) => normalizeAdminPermissions(normalizePayrollPerson(normalizeAccountStatus(
+        migratePayrollDefaults ? withDemoPayrollDeductions(addMissingDemoPersonalAndBank(admin, initialAdmins)) : addMissingDemoPersonalAndBank(admin, initialAdmins),
+      ))))
+      : initialAdmins.map((admin) => normalizeAdminPermissions(normalizePayrollPerson(normalizeAccountStatus(admin))));
+    return assignMissingAdminCodes(rawAdmins, Number(savedWorkspace?.nextAdminSeq) || 1);
+  });
+  const [admins, setAdmins] = useState(initialAdminSetup.admins);
+  const [nextAdminSeq, setNextAdminSeq] = useState(initialAdminSetup.nextSeq);
+  const [initialEmployeeSetup] = useState(() => {
+    const rawEmployees = savedWorkspace
+      ? savedWorkspace.employees.map((employee) => normalizePayrollPerson(normalizeAccountStatus(
+        migratePayrollDefaults ? withDemoPayrollDeductions(addMissingDemoHistory(employee, savedWorkspace.admins)) : addMissingDemoHistory(employee, savedWorkspace.admins),
+      )))
+      : initialEmployeesWithDemoHistory.map((employee) => normalizePayrollPerson(normalizeAccountStatus(employee)));
+    return assignMissingEmployeeCodes(rawEmployees, Number(savedWorkspace?.nextEmployeeSeq) || 1);
+  });
+  const [employees, setEmployees] = useState(initialEmployeeSetup.employees);
+  const [nextEmployeeSeq, setNextEmployeeSeq] = useState(initialEmployeeSetup.nextSeq);
   const [holidays, setHolidays] = useState(() => (savedWorkspace?.holidays || savedWorkspace?.publicEvents || []).map((holiday) => ({
     ...holiday,
     category: HOLIDAY_CATEGORIES.includes(holiday.category) ? holiday.category : 'Public',
@@ -1126,6 +1668,7 @@ function App() {
   const [holidayYearInput, setHolidayYearInput] = useState(String(new Date().getFullYear()));
   const [holidayDraft, setHolidayDraft] = useState({ name: '', category: 'Public', date: localDateKey(), description: '' });
   const [editingHolidayId, setEditingHolidayId] = useState(null);
+  const [showHolidayForm, setShowHolidayForm] = useState(false);
   const [filter, setFilter] = useState('');
   const [employeeStatusFilter, setEmployeeStatusFilter] = useState('active');
   const [showAttendanceEmployeePicker, setShowAttendanceEmployeePicker] = useState(false);
@@ -1133,6 +1676,7 @@ function App() {
   const [attendanceReportMonth, setAttendanceReportMonth] = useState(localDateKey().slice(0, 7));
   const [employeeImportPreview, setEmployeeImportPreview] = useState(null);
   const employeeImportCommittedRef = useRef(false);
+  const contentScrollRef = useRef(null);
   const [hoveredTab, setHoveredTab] = useState(null);
 
   useEffect(() => {
@@ -1172,11 +1716,13 @@ function App() {
       payrollMonth,
       attendanceDate,
       audit,
+      nextEmployeeSeq,
+      nextAdminSeq,
       biometricEndpoint,
       biometricToken,
       payrollDemoDefaultsVersion: PAYROLL_DEMO_DEFAULTS_VERSION,
     }));
-  }, [admins, employees, holidays, payrollMonth, attendanceDate, audit, biometricEndpoint, biometricToken]);
+  }, [admins, employees, holidays, payrollMonth, attendanceDate, audit, nextEmployeeSeq, nextAdminSeq, biometricEndpoint, biometricToken]);
 
   const isSuper = user?.role === 'super';
   const isAdmin = user?.role === 'admin';
@@ -1185,11 +1731,11 @@ function App() {
   const ownAdmin = activeAdmins.find((admin) => admin.id === (user && user.adminId));
   const hasAttendanceAccess = isAdmin && !!ownAdmin && adminHasPermission(ownAdmin, 'attendance');
   const hasPayrollAccess = isAdmin && !!ownAdmin && adminHasPermission(ownAdmin, 'payroll');
-  const hasLoanAccess = isAdmin && !!ownAdmin && adminHasPermission(ownAdmin, 'loans');
+  const hasLoanAccess = isAdmin && !!ownAdmin && adminHasPermission(ownAdmin, 'payroll');
   const visibleEmployees = isSuper
     ? employees.filter((employee) => accountStatus(employee) === employeeStatusFilter)
     : activeEmployees.filter((employee) => ownAdmin && ownAdmin.employeeIds.includes(employee.id));
-  const filteredEmployees = visibleEmployees.filter((employee) => `${employee.name} ${employee.email} ${employee.department}`.toLowerCase().includes(filter.toLowerCase()));
+  const filteredEmployees = visibleEmployees.filter((employee) => `${employee.name} ${displayEmployeeId(employee)} ${employee.email} ${employee.department}`.toLowerCase().includes(filter.toLowerCase()));
   const attendanceReportEmployees = isSuper
     ? employees
     : hasAttendanceAccess
@@ -1202,6 +1748,19 @@ function App() {
     if (attendanceReportEmployees.some((employee) => employee.id === attendanceReportEmployeeId)) return;
     setAttendanceReportEmployeeId(attendanceReportEmployees[0]?.id || '');
   }, [admins, employees, attendanceReportEmployeeId, user]);
+  const superTabs = ['Admins', 'Admin payroll', 'Employees', 'Payroll', 'Loans', 'Holiday Management'];
+  const adminTabs = [
+    'Dashboard',
+    ...(hasAttendanceAccess ? ['Attendance Management'] : []),
+    ...(hasPayrollAccess ? ['Payroll Management'] : []),
+    ...(hasLoanAccess ? ['Loan Management'] : []),
+    'Holiday calendar',
+  ];
+  const tabs = isSuper ? superTabs : adminTabs;
+  useEffect(() => {
+    if (!user) return;
+    if (!tabs.includes(tab)) setTab(tabs[0]);
+  }, [user, tab, tabs.join('|')]);
   const canManageEmployee = (employeeId) => {
     const employee = employees.find((item) => item.id === employeeId);
     if (!employee) return false;
@@ -1378,6 +1937,26 @@ function App() {
       notify('Please fill in all required bank details.');
       return false;
     }
+    if (!isValidPersonName(bankDetails.accountHolderName)) {
+      notify('Account holder name must contain only letters and spaces.');
+      return false;
+    }
+    if (!isValidBankName(bankDetails.bankName)) {
+      notify('Enter a valid bank name.');
+      return false;
+    }
+    if (!isValidBankAccountNumber(bankDetails.accountNumber)) {
+      notify('Bank account number must be 9 to 18 digits.');
+      return false;
+    }
+    if (!isValidIfscCode(bankDetails.ifscCode)) {
+      notify('IFSC code must be in the standard 11-character format (e.g. HDFC0001234).');
+      return false;
+    }
+    if (!isValidBranchName(bankDetails.branchName)) {
+      notify('Enter a valid branch name.');
+      return false;
+    }
     const updatedBankDetails = {
       ...(person.bankDetails || {}),
       accountHolderName: bankDetails.accountHolderName.trim(),
@@ -1461,8 +2040,10 @@ function App() {
       return;
     }
     const bank = values.bankDetails || {};
+    const inferredPin = String(values.residentialAddress || '').match(/\b(\d{6})\b/)?.[1] || '';
     setDraft({
       ...values,
+      pinCode: values.pinCode ?? inferredPin,
       bankAccountHolder: values.bankAccountHolder ?? bank.accountHolderName ?? '',
       bankName: values.bankName ?? bank.bankName ?? '',
       bankAccountNumber: values.bankAccountNumber ?? bank.accountNumber ?? '',
@@ -1977,7 +2558,8 @@ function App() {
       ['Contact number', draft.phone],
       ['Email address', draft.email],
       ['Residential address', draft.residentialAddress],
-      ['Emergency contact details', draft.emergencyContact],
+      ['PIN code', draft.pinCode],
+      ['Emergency contact', draft.emergencyContact],
       ['Aadhaar number', draft.aadhaarNumber],
       ['PAN number', draft.panNumber],
       ['Account holder name', draft.bankAccountHolder],
@@ -1992,22 +2574,91 @@ function App() {
       notify(`Please fill in all required fields: ${missing.join(', ')}.`);
       return null;
     }
+    const name = draft.name.trim();
+    const dob = draft.dob.trim();
+    const phone = draft.phone.trim();
+    const email = draft.email.trim();
+    const residentialAddress = draft.residentialAddress.trim();
+    const pinCode = draft.pinCode.trim();
+    const emergencyContact = draft.emergencyContact.trim();
+    const aadhaarNumber = normalizeAadhaar(draft.aadhaarNumber);
+    const panNumber = draft.panNumber.trim().toUpperCase();
+    const bankAccountHolder = draft.bankAccountHolder.trim();
+    const bankName = draft.bankName.trim();
+    const bankAccountNumber = draft.bankAccountNumber.trim();
+    const bankIfscCode = draft.bankIfscCode.trim().toUpperCase();
+    const bankBranchName = draft.bankBranchName.trim();
+
+    if (!isValidPersonName(name)) {
+      notify('Name must contain only letters and spaces (no numbers or special characters).');
+      return null;
+    }
+    if (!isValidLocalDateKey(dob) || dob > liveDate) {
+      notify('Enter a valid Date of birth in YYYY-MM-DD format; future dates are not allowed.');
+      return null;
+    }
+    if (!isValidIndianPhone(phone)) {
+      notify('Contact number must be a valid 10-digit Indian phone number.');
+      return null;
+    }
+    if (!isValidResidentialAddress(residentialAddress)) {
+      notify('Residential address may contain only letters, numbers, spaces, and common address symbols.');
+      return null;
+    }
+    if (!isValidPinCode(pinCode)) {
+      notify('PIN code must be exactly 6 digits.');
+      return null;
+    }
+    if (!isValidIndianPhone(emergencyContact)) {
+      notify('Emergency contact must be a valid 10-digit phone number.');
+      return null;
+    }
+    if (!isValidAadhaar(aadhaarNumber)) {
+      notify('Aadhaar number must be exactly 12 digits.');
+      return null;
+    }
+    if (!isValidPan(panNumber)) {
+      notify('PAN number must follow the standard format (e.g. ABCDE1234F).');
+      return null;
+    }
+    if (!isValidPersonName(bankAccountHolder)) {
+      notify('Account holder name must contain only letters and spaces.');
+      return null;
+    }
+    if (!isValidBankName(bankName)) {
+      notify('Enter a valid bank name.');
+      return null;
+    }
+    if (!isValidBankAccountNumber(bankAccountNumber)) {
+      notify('Bank account number must contain only 9 to 18 digits.');
+      return null;
+    }
+    if (!isValidIfscCode(bankIfscCode)) {
+      notify('IFSC code must follow the standard 11-character format (e.g. HDFC0001234).');
+      return null;
+    }
+    if (!isValidBranchName(bankBranchName)) {
+      notify('Enter a valid branch name.');
+      return null;
+    }
+
     return {
-      name: draft.name.trim(),
-      email: draft.email.trim(),
-      phone: draft.phone.trim(),
-      dob: draft.dob.trim(),
+      name,
+      email,
+      phone,
+      dob,
       gender: draft.gender.trim(),
-      residentialAddress: draft.residentialAddress.trim(),
-      emergencyContact: draft.emergencyContact.trim(),
-      aadhaarNumber: draft.aadhaarNumber.trim(),
-      panNumber: draft.panNumber.trim().toUpperCase(),
+      residentialAddress,
+      pinCode,
+      emergencyContact,
+      aadhaarNumber,
+      panNumber,
       bankDetails: {
-        accountHolderName: draft.bankAccountHolder.trim(),
-        bankName: draft.bankName.trim(),
-        accountNumber: draft.bankAccountNumber.trim(),
-        ifscCode: draft.bankIfscCode.trim().toUpperCase(),
-        branchName: draft.bankBranchName.trim(),
+        accountHolderName: bankAccountHolder,
+        bankName,
+        accountNumber: bankAccountNumber,
+        ifscCode: bankIfscCode,
+        branchName: bankBranchName,
         accountType: draft.bankAccountType.trim(),
       },
     };
@@ -2024,14 +2675,19 @@ function App() {
       || superAdmins.some((superAdmin) => superAdmin.email.toLowerCase() === info.email.toLowerCase())
     ) return notify('That email address is already in use.');
     const deductions = demoPayrollDeductions(15000);
+    const usedCodes = new Set(employees.map((item) => String(item.employeeCode || '').trim().toUpperCase()).filter(Boolean));
+    let seq = Math.max(nextEmployeeSeq, ...employees.map((item) => employeeCodeNumber(item.employeeCode) + 1));
+    while (usedCodes.has(formatEmployeeCode(seq))) seq += 1;
+    const employeeCode = formatEmployeeCode(seq);
     const employee = {
-      id: id(), ...info, accountStatus: 'active',
+      id: id(), employeeCode, ...info, accountStatus: 'active',
       title: draft.title || 'Employee', department: draft.department || 'General', adminId: null,
       shift: draft.shift || '09:00 – 17:00', attendance: 'Not recorded', punchIn: '—', punchOut: '—',
       breakIn: '—', breakOut: '—', lunchOut: '—', lunchIn: '—', leaves: [], base: 15000, overtime: 0, ...deductions, paid: false, loanRequests: [],
     };
     setEmployees((current) => [...current, employee]);
-    log(`Added employee ${employee.name} to the unassigned employee pool.`);
+    setNextEmployeeSeq(seq + 1);
+    log(`Added employee ${employee.name} (${employeeCode}) to the unassigned employee pool.`);
     setModal(null);
   };
 
@@ -2066,12 +2722,35 @@ function App() {
         const value = (key) => columnIndexes[key] === undefined ? '' : row[columnIndexes[key]];
         const name = spreadsheetText(value('name'));
         const emailValue = spreadsheetText(value('email'));
+        const phoneValue = spreadsheetText(value('phone'));
+        const dobValue = spreadsheetDate(value('dob'));
+        const addressValue = spreadsheetText(value('residentialAddress'));
+        const emergencyValue = spreadsheetText(value('emergencyContact'));
+        const aadhaarValue = normalizeAadhaar(spreadsheetText(value('aadhaarNumber')));
+        const panValue = spreadsheetText(value('panNumber')).toUpperCase();
+        const accountHolderValue = spreadsheetText(value('accountHolderName'));
+        const bankNameValue = spreadsheetText(value('bankName'));
+        const accountNumberValue = spreadsheetText(value('accountNumber'));
+        const ifscValue = spreadsheetText(value('ifscCode')).toUpperCase();
+        const branchNameValue = spreadsheetText(value('branchName'));
         const normalizedEmail = emailValue.toLowerCase();
         const rowIssues = [];
         if (!name) rowIssues.push('employee name is required');
+        else if (!isValidPersonName(name)) rowIssues.push('employee name must contain only letters and spaces');
         if (!emailValue) rowIssues.push('email is required');
         else if (!isGmailAddress(emailValue)) rowIssues.push('email must end with @gmail.com');
         else if (knownEmails.has(normalizedEmail)) rowIssues.push('email is already in use');
+        if (phoneValue && !isValidIndianPhone(phoneValue)) rowIssues.push('phone must be 10 digits');
+        if (dobValue && (!isValidLocalDateKey(dobValue) || dobValue > liveDate)) rowIssues.push('date of birth must be a valid past date (YYYY-MM-DD)');
+        if (addressValue && !isValidResidentialAddress(addressValue)) rowIssues.push('residential address contains invalid characters');
+        if (emergencyValue && !isValidIndianPhone(emergencyValue)) rowIssues.push('emergency contact must be 10 digits');
+        if (aadhaarValue && !isValidAadhaar(aadhaarValue)) rowIssues.push('Aadhaar number must be 12 digits');
+        if (panValue && !isValidPan(panValue)) rowIssues.push('PAN number must match ABCDE1234F');
+        if (accountHolderValue && !isValidPersonName(accountHolderValue)) rowIssues.push('account holder name must contain only letters and spaces');
+        if (bankNameValue && !isValidBankName(bankNameValue)) rowIssues.push('bank name contains invalid characters');
+        if (accountNumberValue && !isValidBankAccountNumber(accountNumberValue)) rowIssues.push('bank account number must be 9–18 digits');
+        if (ifscValue && !isValidIfscCode(ifscValue)) rowIssues.push('IFSC code must be 11 characters (e.g. HDFC0001234)');
+        if (branchNameValue && !isValidBranchName(branchNameValue)) rowIssues.push('branch name contains invalid characters');
 
         const numericFields = ['base', 'esi', 'pf'].reduce((result, key) => {
           result[key] = parseSpreadsheetNumber(value(key));
@@ -2198,7 +2877,17 @@ function App() {
     const newlyDuplicated = employeeImportPreview.employees.length - employeesToAdd.length;
     if (!employeesToAdd.length) return notify('No new employee records are available to import.');
     employeeImportCommittedRef.current = true;
-    setEmployees((current) => [...current, ...employeesToAdd]);
+    const usedCodes = new Set(employees.map((item) => String(item.employeeCode || '').trim().toUpperCase()).filter(Boolean));
+    let seq = Math.max(nextEmployeeSeq, ...employees.map((item) => employeeCodeNumber(item.employeeCode) + 1));
+    const codedEmployees = employeesToAdd.map((employee) => {
+      while (usedCodes.has(formatEmployeeCode(seq))) seq += 1;
+      const employeeCode = formatEmployeeCode(seq);
+      usedCodes.add(employeeCode);
+      seq += 1;
+      return { ...employee, employeeCode };
+    });
+    setEmployees((current) => [...current, ...codedEmployees]);
+    setNextEmployeeSeq(seq);
     setEmployeeStatusFilter('active');
     log(`Imported ${employeesToAdd.length} employee records${newlyDuplicated ? `; skipped ${newlyDuplicated} duplicate email${newlyDuplicated === 1 ? '' : 's'}` : ''}.`);
     setEmployeeImportPreview(null);
@@ -2261,15 +2950,12 @@ function App() {
 
   const saveNewAdmin = () => {
     if (!isSuper) return notify('Only the Super Admin can create admin accounts.');
-    const selected = draft.employeeIds || [];
+    const selected = activeEmployees.map((employee) => employee.id);
     const info = extractPersonalAndBankInfo();
     if (!info) return;
     if (!draft.password?.trim()) return notify('A temporary password is required.');
     if (!isNonNegativeNumber(draft.salary)) return notify('Enter a valid non-negative monthly salary.');
     if (!isGmailAddress(info.email)) return notify('Admin email addresses must end with @gmail.com.');
-    if (selected.some((employeeId) => accountStatus(employees.find((employee) => employee.id === employeeId) || {}) !== 'active')) {
-      return notify('Only active employees can be assigned to an admin.');
-    }
     const normalizedEmail = info.email.toLowerCase();
     if (
       superAdmins.some((superAdmin) => superAdmin.email.toLowerCase() === normalizedEmail)
@@ -2277,10 +2963,15 @@ function App() {
       || employees.some((employee) => employee.email.toLowerCase() === normalizedEmail)
     ) return notify('That email address is already in use.');
     const newId = id();
+    const usedAdminCodes = new Set(admins.map((item) => String(item.adminCode || '').trim().toUpperCase()).filter(Boolean));
+    let adminSeq = Math.max(nextAdminSeq, ...admins.map((item) => adminCodeNumber(item.adminCode) + 1));
+    while (usedAdminCodes.has(formatAdminCode(adminSeq))) adminSeq += 1;
+    const adminCode = formatAdminCode(adminSeq);
     const modulePermissions = adminPermissions({ modulePermissions: draft.modulePermissions });
     const deductions = demoPayrollDeductions(Number(draft.salary) || 0);
     const newAdmin = {
       id: newId,
+      adminCode,
       ...info,
       accountStatus: 'active',
       password: draft.password.trim(),
@@ -2295,6 +2986,7 @@ function App() {
       loanRequests: [],
     };
     setAdmins((current) => [...current, newAdmin]);
+    setNextAdminSeq(adminSeq + 1);
     setEmployees((current) => current.map((employee) => selected.includes(employee.id) && !employee.adminId ? { ...employee, adminId: newId } : employee));
     log(`Created admin account for ${newAdmin.name} and assigned ${selected.length} employee${selected.length === 1 ? '' : 's'}.`);
     setModal(null);
@@ -2525,6 +3217,7 @@ function App() {
     showModal('loanEdit', loan ? {
       personType,
       personId: person.id,
+      personIds: [person.id],
       loanId: loan.id,
       loanAmount: String(loan.approvedAmount || loan.requestedAmount || person.loanPrincipal || ''),
       loanIssueDate: loan.loanDate || loan.requestedAt || currentDate(),
@@ -2534,6 +3227,7 @@ function App() {
     } : {
       personType,
       personId: person?.id || '',
+      personIds: person ? [person.id] : [],
       loanId: '',
       loanAmount: '',
       loanIssueDate: localDateKey(),
@@ -2546,14 +3240,21 @@ function App() {
   const saveLoanRecord = () => {
     if (!isSuper) return notify('Only the Super Admin can create or update loans.');
     const personType = draft.personType;
-    const person = personType === 'employee'
-      ? employees.find((employee) => employee.id === draft.personId)
-      : personType === 'admin' ? admins.find((admin) => admin.id === draft.personId) : null;
-    if (!person) return notify('Select an employee or admin receiving the loan.');
     const editing = !!draft.loanId;
-    if (!editing && accountStatus(person) !== 'active') return notify('New loans can only be recorded for active accounts.');
-    if (editing && person.loanRequestId !== draft.loanId) return notify('This loan is no longer the current loan for the selected person.');
-    if (!editing && loanBalance(person) > 0) return notify('This person already has an active loan balance.');
+    const targetIds = editing
+      ? (draft.personId ? [draft.personId] : [])
+      : [...new Set((Array.isArray(draft.personIds) && draft.personIds.length ? draft.personIds : (draft.personId ? [draft.personId] : [])).filter(Boolean))];
+    const targets = targetIds
+      .map((targetId) => (personType === 'employee'
+        ? employees.find((employee) => employee.id === targetId)
+        : personType === 'admin' ? admins.find((admin) => admin.id === targetId) : null))
+      .filter(Boolean);
+    if (!targets.length) return notify(personType === 'admin' ? 'Select an admin receiving the loan.' : 'Select at least one employee receiving the loan.');
+    for (const person of targets) {
+      if (!editing && accountStatus(person) !== 'active') return notify('New loans can only be recorded for active accounts.');
+      if (editing && person.loanRequestId !== draft.loanId) return notify('This loan is no longer the current loan for the selected person.');
+      if (!editing && loanBalance(person) > 0) return notify(`${person.name} already has an active loan balance.`);
+    }
     if (!isPositiveInteger(draft.loanAmount)) return notify('Enter a valid positive whole-number loan amount.');
     if (!isValidLocalDateKey(draft.loanIssueDate)) return notify('Enter a valid loan issue date.');
     if (!isPositiveInteger(draft.repaymentMonths)) return notify('Enter a valid positive whole-number repayment duration.');
@@ -2570,59 +3271,71 @@ function App() {
     const issueDate = draft.loanIssueDate.trim();
     const repaymentStartMonth = payrollMonthFromDate(issueDate);
     if (!repaymentStartMonth) return notify('Enter a valid loan issue date.');
-    const requests = Array.isArray(person.loanRequests) ? person.loanRequests : [];
-    const existing = editing ? requests.find((request) => request.id === draft.loanId) : null;
-    if (editing && !existing) return notify('The loan record was not found.');
-    const previouslyRepaid = editing
-      ? Math.max(0, (Number(person.loanPrincipal) || 0) - loanBalance(person))
-      : 0;
-    const outstandingBalance = Math.max(0, amount - previouslyRepaid);
-    const loanId = existing?.id || id();
     const schedule = buildLoanSchedule(amount, monthlyRepayment, repaymentStartMonth);
-    const history = [...(Array.isArray(existing?.history) ? existing.history : [])];
-    history.push({
-      date: currentDate(),
-      event: editing
-        ? `Loan details updated by the Super Admin; principal ${money(amount)}, monthly repayment ${money(monthlyRepayment)}, outstanding balance ${money(outstandingBalance)}.`
-        : `Loan of ${money(amount)} issued by the Super Admin; repayment of ${money(monthlyRepayment)} for ${duration} months starts ${repaymentStartMonth}.`,
+
+    const updatedById = new Map();
+    for (const person of targets) {
+      const requests = Array.isArray(person.loanRequests) ? person.loanRequests : [];
+      const existing = editing ? requests.find((request) => request.id === draft.loanId) : null;
+      if (editing && !existing) return notify('The loan record was not found.');
+      const previouslyRepaid = editing
+        ? Math.max(0, (Number(person.loanPrincipal) || 0) - loanBalance(person))
+        : 0;
+      const outstandingBalance = Math.max(0, amount - previouslyRepaid);
+      const loanId = existing?.id || id();
+      const history = [...(Array.isArray(existing?.history) ? existing.history : [])];
+      history.push({
+        date: currentDate(),
+        event: editing
+          ? `Loan details updated by the Super Admin; principal ${money(amount)}, monthly repayment ${money(monthlyRepayment)}, outstanding balance ${money(outstandingBalance)}.`
+          : `Loan of ${money(amount)} issued by the Super Admin; repayment of ${money(monthlyRepayment)} for ${duration} months starts ${repaymentStartMonth}.`,
+      });
+      const loanRecord = {
+        ...(existing || {}),
+        id: loanId,
+        requestedAmount: amount,
+        requestedRepaymentMonths: duration,
+        reason: draft.loanReason.trim(),
+        requestedAt: existing?.requestedAt || issueDate,
+        status: outstandingBalance > 0 ? 'Active' : 'Completed',
+        approvedAmount: amount,
+        monthlyRepayment,
+        loanDate: issueDate,
+        repaymentStartMonth,
+        repaymentMonths: duration,
+        repaymentSchedule: schedule,
+        outstandingBalance,
+        repaymentHistory: Array.isArray(existing?.repaymentHistory) ? existing.repaymentHistory : [],
+        history,
+      };
+      updatedById.set(person.id, {
+        ...person,
+        loanRequestId: loanId,
+        loanPrincipal: amount,
+        loanBalance: outstandingBalance,
+        loanTermMonths: duration,
+        loanMonthsPaid: Number(person.loanMonthsPaid) || 0,
+        loanMonthlyRepayment: monthlyRepayment,
+        loanDate: issueDate,
+        loanReason: draft.loanReason.trim(),
+        loanStartMonth: repaymentStartMonth,
+        ...(editing ? {} : { loanLastPaidMonth: null, loanLastDeduction: 0, loanMonthsPaid: 0 }),
+        loanRequests: existing
+          ? requests.map((request) => request.id === loanId ? loanRecord : request)
+          : [...requests, loanRecord],
+      });
+    }
+
+    if (personType === 'employee') {
+      setEmployees((current) => current.map((item) => updatedById.get(item.id) || item));
+    } else {
+      setAdmins((current) => current.map((item) => updatedById.get(item.id) || item));
+    }
+    targets.forEach((person) => {
+      const updated = updatedById.get(person.id);
+      const personIdLabel = personType === 'employee' ? displayEmployeeId(person) : displayAdminId(person);
+      log(`${editing ? 'Updated' : 'Issued'} a ${money(amount)} loan for ${person.name} (${personIdLabel}); outstanding balance ${money(updated.loanBalance)}.`);
     });
-    const loanRecord = {
-      ...(existing || {}),
-      id: loanId,
-      requestedAmount: amount,
-      requestedRepaymentMonths: duration,
-      reason: draft.loanReason.trim(),
-      requestedAt: existing?.requestedAt || issueDate,
-      status: outstandingBalance > 0 ? 'Active' : 'Completed',
-      approvedAmount: amount,
-      monthlyRepayment,
-      loanDate: issueDate,
-      repaymentStartMonth,
-      repaymentMonths: duration,
-      repaymentSchedule: schedule,
-      outstandingBalance,
-      repaymentHistory: Array.isArray(existing?.repaymentHistory) ? existing.repaymentHistory : [],
-      history,
-    };
-    const updatedPerson = {
-      ...person,
-      loanRequestId: loanId,
-      loanPrincipal: amount,
-      loanBalance: outstandingBalance,
-      loanTermMonths: duration,
-      loanMonthsPaid: Number(person.loanMonthsPaid) || 0,
-      loanMonthlyRepayment: monthlyRepayment,
-      loanDate: issueDate,
-      loanReason: draft.loanReason.trim(),
-      loanStartMonth: repaymentStartMonth,
-      ...(editing ? {} : { loanLastPaidMonth: null, loanLastDeduction: 0, loanMonthsPaid: 0 }),
-      loanRequests: existing
-        ? requests.map((request) => request.id === loanId ? loanRecord : request)
-        : [...requests, loanRecord],
-    };
-    if (personType === 'employee') updateEmployee(person.id, updatedPerson);
-    else updateAdmin(person.id, updatedPerson);
-    log(`${editing ? 'Updated' : 'Issued'} a ${money(amount)} loan for ${person.name}; outstanding balance ${money(outstandingBalance)}.`);
     setModal(null);
   };
 
@@ -2738,7 +3451,7 @@ function App() {
     const html = buildSalaryReceiptHtml({
       period: payrollMonth,
       recipientName: employee.name,
-      recipientSubtitle: `${employee.title || 'Employee'} · ${employee.department || 'Department not recorded'} · ${employee.email || 'Email not recorded'}`,
+      recipientSubtitle: `${displayEmployeeId(employee)} · ${employee.title || 'Employee'} · ${employee.department || 'Department not recorded'} · ${employee.email || 'Email not recorded'}`,
       paid: employee.paid,
       netPay: money(payout),
       sections: [
@@ -2864,16 +3577,87 @@ function App() {
 
   const generatePayrollReport = async () => {
     if (!isSuper && !hasPayrollAccess) return notify('Assigned payroll reports are not enabled for your admin account.');
-    const reportEmployees = isSuper ? activeEmployees : visibleEmployees;
-    const showLoanDetails = isSuper || hasLoanAccess;
-    const rows = reportEmployees.map((employee) => `<tr><td>${escapeHtml(employee.name)}</td><td>${money(employee.base)}</td><td>${money(employeeOvertimeBonus(employee))}</td><td>${money(employee.esi)}</td><td>${money(employee.pf)}</td><td>${employeeExtraLeaveDays(employee)}</td><td>${money(extraLeaveDeduction(employee))}</td>${showLoanDetails ? `<td>${money(Number(employee.loanPrincipal) || 0)}</td>` : ''}<td>${money(loanDeduction(employee, payrollMonth))}</td>${showLoanDetails ? `<td>${money(loanBalance(employee))}</td><td>${loanMonthsRemaining(employee)}</td>` : ''}<td>${money(netSalary(employee, payrollMonth))}</td><td>${employee.paid ? 'Paid' : 'Pending'}${employee.paymentMethod ? ` · ${escapeHtml(employee.paymentMethod)}` : ''}</td></tr>`).join('');
-    const reportTitle = isSuper ? `${payrollMonth} payroll report` : `${payrollMonth} assigned team payroll report`;
-    const loanHeaders = showLoanDetails ? '<th>Loan</th>' : '';
-    const loanBalanceHeaders = showLoanDetails ? '<th>Loan balance</th><th>Months left</th>' : '';
-    const html = `<html><head><style>body{font-family:Arial,sans-serif;color:#16243A;padding:24px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:9px;border-bottom:1px solid #E8EDF3}th{background:#F5F7FA}</style></head><body><h1>HRMS Organisation</h1><h2>${reportTitle}</h2><p>${isSuper ? 'Organisation-wide' : 'Assigned-team'} employee salary components and calculated net pay</p><table><thead><tr><th>Employee</th><th>Base</th><th>OT</th><th>ESI</th><th>PF</th><th>Extra leave</th><th>Extra leave deduction</th>${loanHeaders}<th>Loan deduction</th>${loanBalanceHeaders}<th>Net</th><th>Status / method</th></tr></thead><tbody>${rows}</tbody></table><p>Extra leave deduction defaults to base salary ÷ 30 per day.</p></body></html>`;
+    const reportEmployees = isSuper
+      ? activeEmployees
+      : activeEmployees.filter((employee) => ownAdmin && ownAdmin.employeeIds.includes(employee.id));
+    if (!reportEmployees.length) return notify('No assigned employees are available for the payroll report.');
+    const pdfMoney = (value) => `INR ${Math.round(Number(value) || 0).toLocaleString('en-IN')}`;
+    const reportTitle = isSuper ? 'Employee Payroll Report' : 'Assigned Employee Payroll Report';
+    const generatedOn = localDateKey();
+    const totalNetPayroll = reportEmployees.reduce((sum, employee) => sum + netSalary(employee, payrollMonth), 0);
+    const totalDeductions = reportEmployees.reduce(
+      (sum, employee) => sum + (Number(employee.esi) || 0) + (Number(employee.pf) || 0) + extraLeaveDeduction(employee) + loanDeduction(employee, payrollMonth),
+      0,
+    );
+    const paidCount = reportEmployees.filter((employee) => employee.paid).length;
+    const pendingCount = reportEmployees.length - paidCount;
+
     try {
-      if (Platform.OS === 'web') await Print.printAsync({ html });
-      else {
+      if (Platform.OS === 'web' && typeof document !== 'undefined' && typeof URL !== 'undefined') {
+        const columns = [
+          { label: 'Employee Name', width: 98, maxChars: 18, bold: true },
+          { label: 'Emp ID', width: 56, maxChars: 9 },
+          { label: 'Department', width: 74, maxChars: 13 },
+          { label: 'Job Title', width: 86, maxChars: 15 },
+          { label: 'Basic Salary', width: 64, maxChars: 12 },
+          { label: 'OT', width: 52, maxChars: 10 },
+          { label: 'PF', width: 48, maxChars: 9 },
+          { label: 'ESI', width: 48, maxChars: 9 },
+          { label: 'Other Ded.', width: 66, maxChars: 12 },
+          { label: 'Loan Ded.', width: 62, maxChars: 11 },
+          { label: 'Net Salary', width: 74, maxChars: 13, bold: true },
+          { label: 'Status', width: 58, maxChars: 10 },
+        ];
+        const pdfRows = reportEmployees.map((employee) => [
+          employee.name || '-',
+          displayEmployeeId(employee),
+          employee.department || '-',
+          employee.title || '-',
+          pdfMoney(employee.base),
+          pdfMoney(employeeOvertimeBonus(employee)),
+          pdfMoney(employee.pf),
+          pdfMoney(employee.esi),
+          pdfMoney(extraLeaveDeduction(employee)),
+          pdfMoney(loanDeduction(employee, payrollMonth)),
+          pdfMoney(netSalary(employee, payrollMonth)),
+          employee.paid ? 'Paid' : 'Pending',
+        ]);
+        const metaLines = [
+          isSuper
+            ? `Generated By: ${user?.name || 'Super Admin'} (Super Admin) | Payroll Period: ${payrollMonth}`
+            : `Admin: ${ownAdmin?.name || user?.name || 'Admin'} (Admin ID: ${displayAdminId(ownAdmin)}) | Payroll Period: ${payrollMonth}`,
+          `Report Date: ${generatedOn} | Employees Included: ${reportEmployees.length}`,
+        ];
+        const summaryLines = [
+          `Summary: ${reportEmployees.length} Employee(s) | Paid: ${paidCount} | Pending: ${pendingCount} | Total Deductions: ${pdfMoney(totalDeductions)}`,
+          `Total Net Payroll (${payrollMonth}): ${pdfMoney(totalNetPayroll)}`,
+        ];
+        const pdfBytes = buildPayrollReportPdfBytes({
+          orgName: 'HRMS Organisation',
+          title: reportTitle,
+          metaLines,
+          columns,
+          rows: pdfRows,
+          summaryLines,
+        });
+        const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+        const downloadUrl = URL.createObjectURL(blob);
+        const safeMonth = String(payrollMonth || generatedOn).trim().replace(/\s+/g, '_');
+        const filename = isSuper ? `Payroll_Report_${safeMonth}.pdf` : `Assigned_Payroll_Report_${safeMonth}.pdf`;
+        const link = document.createElement('a');
+        link.href = downloadUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+        notify(`${filename} downloaded.`, 'success');
+      } else {
+        const rows = reportEmployees.map((employee) => `<tr><td>${escapeHtml(employee.name)}</td><td>${escapeHtml(displayEmployeeId(employee))}</td><td>${escapeHtml(employee.department || '—')}</td><td>${escapeHtml(employee.title || '—')}</td><td>${money(employee.base)}</td><td>${money(employeeOvertimeBonus(employee))}</td><td>${money(employee.pf)}</td><td>${money(employee.esi)}</td><td>${money(extraLeaveDeduction(employee))}</td><td>${money(loanDeduction(employee, payrollMonth))}</td><td><strong>${money(netSalary(employee, payrollMonth))}</strong></td><td>${employee.paid ? 'Paid' : 'Pending'}</td></tr>`).join('');
+        const adminLine = isSuper
+          ? `Super Admin: ${escapeHtml(user?.name || 'Super Admin')}`
+          : `Admin: ${escapeHtml(ownAdmin?.name || user?.name || 'Admin')} (Admin ID: ${escapeHtml(ownAdmin?.id || user?.adminId || '—')})`;
+        const html = `<html><head><style>@page{size:landscape;margin:14mm}body{font-family:Arial,sans-serif;color:#16243A;padding:16px}h1{margin:0;color:#2563EB;font-size:18px}h2{margin:6px 0 8px;font-size:15px}p.meta{margin:2px 0;font-size:11px;color:#475467}table{width:100%;border-collapse:collapse;font-size:11px;margin-top:12px}th,td{text-align:left;padding:7px;border:1px solid #D0D5DD}th{background:#F2F4F7}.summary{margin-top:14px;padding:10px 12px;background:#EFF6FF;border:1px solid #BFDBFE;font-size:12px}</style></head><body><h1>HRMS Organisation</h1><h2>${escapeHtml(reportTitle)}</h2><p class="meta">${adminLine} · Payroll Month: ${escapeHtml(payrollMonth)} · Generated: ${escapeHtml(generatedOn)}</p><table><thead><tr><th>Employee Name</th><th>Employee ID</th><th>Department</th><th>Job Title</th><th>Basic Salary</th><th>OT Earnings</th><th>PF</th><th>ESI</th><th>Other Deductions</th><th>Loan Deduction</th><th>Net Salary</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table><div class="summary"><strong>Total Employees:</strong> ${reportEmployees.length} · <strong>Paid:</strong> ${paidCount} · <strong>Pending:</strong> ${pendingCount} · <strong>Total Net Payroll:</strong> ${money(totalNetPayroll)}</div></body></html>`;
         const file = await Print.printToFileAsync({ html });
         if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(file.uri, { mimeType: 'application/pdf', dialogTitle: reportTitle });
         else notify(`Payroll report saved to ${file.uri}`);
@@ -2887,61 +3671,52 @@ function App() {
   if (!user) {
     return (
       <MotionContext.Provider value={reduceMotion}>
-      <View style={styles.loginPage}>
-        <StatusBar barStyle="dark-content" />
-        <ScrollView style={styles.loginPageScroll} contentContainerStyle={styles.loginPageContent} keyboardShouldPersistTaps="handled">
-          <View style={[styles.loginShell, wide && styles.loginShellWide]}>
-            <View style={[styles.loginShowcase, wide && styles.loginShowcaseWide]}>
-              <View style={styles.loginShowcaseOrbLarge} />
-              <View style={styles.loginShowcaseOrbSmall} />
-              <View style={styles.loginBrandRow}>
-                <View style={styles.loginBrandMark}><Text style={styles.loginBrandMarkText}>H</Text></View>
-                <View><Text style={styles.loginBrandTitle}>HRMS</Text><Text style={styles.loginBrandSub}>PEOPLE OPERATIONS</Text></View>
+        <View style={styles.loginPage}>
+          <StatusBar barStyle="dark-content" />
+          <ScrollView style={styles.loginPageScroll} contentContainerStyle={styles.loginPageContent} keyboardShouldPersistTaps="handled">
+            <View style={[styles.loginShell, wide && styles.loginShellWide]}>
+              <View style={[styles.loginShowcase, wide && styles.loginShowcaseWide]}>
+                <View style={styles.loginShowcaseOrbLarge} />
+                <View style={styles.loginShowcaseOrbSmall} />
+                <View style={styles.loginBrandRow}>
+                  <View style={styles.loginBrandMark}><Text style={styles.loginBrandMarkText}>H</Text></View>
+                  <View><Text style={styles.loginBrandTitle}>HRMS</Text><Text style={styles.loginBrandSub}>PEOPLE OPERATIONS</Text></View>
+                </View>
+                {wide ? <View style={styles.loginShowcaseCopyBlock}>
+                  <Text style={styles.loginShowcaseEyebrow}>PEOPLE-FIRST OPERATIONS</Text>
+                  <Text style={styles.loginShowcaseTitle}>Your people. Your workplace. In sync.</Text>
+                  <Text style={styles.loginShowcaseCopy}>A clear, connected workspace for attendance, employee records, and payroll.</Text>
+                </View> : <View style={styles.loginShowcaseCopyBlock}>
+                  <Text style={styles.loginShowcaseTitleCompact}>People operations, made simpler.</Text>
+                  <Text style={styles.loginShowcaseCopy}>Sign in to your organisation workspace.</Text>
+                </View>}
+                {wide && <View style={styles.loginShowcaseFoot}><View style={styles.loginShowcaseDot} /><Text style={styles.loginShowcaseFootText}>Role-based workspace access</Text></View>}
               </View>
-              {wide ? <View style={styles.loginShowcaseCopyBlock}>
-                <Text style={styles.loginShowcaseEyebrow}>PEOPLE-FIRST OPERATIONS</Text>
-                <Text style={styles.loginShowcaseTitle}>Your people. Your workplace. In sync.</Text>
-                <Text style={styles.loginShowcaseCopy}>A clear, connected workspace for attendance, employee records, and payroll.</Text>
-              </View> : <View style={styles.loginShowcaseCopyBlock}>
-                <Text style={styles.loginShowcaseTitleCompact}>People operations, made simpler.</Text>
-                <Text style={styles.loginShowcaseCopy}>Sign in to your organisation workspace.</Text>
-              </View>}
-              {wide && <View style={styles.loginShowcaseFoot}><View style={styles.loginShowcaseDot} /><Text style={styles.loginShowcaseFootText}>Role-based workspace access</Text></View>}
+              <View style={[styles.loginCard, wide && styles.loginCardWide]}>
+                <Text style={styles.loginEyebrow}>WORKSPACE ACCESS</Text>
+                <Text style={styles.loginTitle}>Sign in to HRMS</Text>
+                <Text style={styles.loginLead}>Use your Super Admin or Admin credentials.</Text>
+                <Field label="Work email" value={email} onChangeText={setEmail} placeholder="you@company.com" keyboardType="email-address" />
+                <Field
+                  label="Password"
+                  value={password}
+                  onChangeText={setPassword}
+                  placeholder="Enter your password"
+                  secureTextEntry={!showLoginPassword}
+                  trailingAction={<Pressable onPress={() => setShowLoginPassword((current) => !current)} style={styles.passwordVisibility} accessibilityRole="button" accessibilityLabel={showLoginPassword ? 'Hide password' : 'Show password'}><Text style={styles.passwordVisibilityText}>{showLoginPassword ? 'Hide' : 'Show'}</Text></Pressable>}
+                />
+                {!!loginError && <Text style={styles.loginError}>{loginError}</Text>}
+                <Button title="Sign in" onPress={signIn} />
+                <Text style={styles.loginSecurity}>Only active Super Admin and Admin accounts can sign in. Employee sign-in is unavailable.</Text>
+                <Text style={styles.prototypeNote}>Prototype: workspace data is stored in this browser; access is not server-enforced.</Text>
+              </View>
             </View>
-            <View style={[styles.loginCard, wide && styles.loginCardWide]}>
-              <Text style={styles.loginEyebrow}>WORKSPACE ACCESS</Text>
-              <Text style={styles.loginTitle}>Sign in to HRMS</Text>
-              <Text style={styles.loginLead}>Use your Super Admin or Admin credentials.</Text>
-              <Field label="Work email" value={email} onChangeText={setEmail} placeholder="you@company.com" keyboardType="email-address" />
-              <Field
-                label="Password"
-                value={password}
-                onChangeText={setPassword}
-                placeholder="Enter your password"
-                secureTextEntry={!showLoginPassword}
-                trailingAction={<Pressable onPress={() => setShowLoginPassword((current) => !current)} style={styles.passwordVisibility} accessibilityRole="button" accessibilityLabel={showLoginPassword ? 'Hide password' : 'Show password'}><Text style={styles.passwordVisibilityText}>{showLoginPassword ? 'Hide' : 'Show'}</Text></Pressable>}
-              />
-              {!!loginError && <Text style={styles.loginError}>{loginError}</Text>}
-              <Button title="Sign in" onPress={signIn} />
-              <Text style={styles.loginSecurity}>Only active Super Admin and Admin accounts can sign in. Employee sign-in is unavailable.</Text>
-              <Text style={styles.prototypeNote}>Prototype: workspace data is stored in this browser; access is not server-enforced.</Text>
-            </View>
-          </View>
-        </ScrollView>
-      </View>
+          </ScrollView>
+        </View>
       </MotionContext.Provider>
     );
   }
 
-  const superTabs = ['Admins', 'Admin payroll', 'Employees', 'Payroll', 'Loans', 'Holiday Management'];
-  const adminTabs = [
-    'Dashboard',
-    ...(hasAttendanceAccess ? ['Attendance Management'] : []),
-    ...(hasPayrollAccess ? ['Payroll Management'] : []),
-    ...(hasLoanAccess ? ['Loan Management'] : []),
-    'Holiday calendar',
-  ];
-  const tabs = isSuper ? superTabs : adminTabs;
   const attendanceDateLabel = new Date(`${attendanceDate}T00:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
   const liveDateLabel = new Date(`${liveDate}T00:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 
@@ -2968,7 +3743,7 @@ function App() {
           <SectionTitle title="My team attendance" subtitle={`Daily attendance status · ${attendanceDateLabel}`} />
           <View style={styles.dataTable}>
             <View style={styles.tableHeader}><Text style={[styles.th, { flex: 2 }]}>EMPLOYEE</Text><Text style={styles.th}>STATUS</Text><Text style={styles.th}>PUNCH IN</Text></View>
-            {visibleEmployees.slice(0, 5).map((employee) => <View key={employee.id} style={styles.tableRow}><Text style={[styles.tdStrong, { flex: 2 }]}>{employee.name}</Text><View style={styles.tableCell}><Badge tone={attendanceTone(employee.attendance)}>{employee.attendance}</Badge></View><Text style={styles.td}>{employee.punchIn}</Text></View>)}
+            {visibleEmployees.slice(0, 5).map((employee) => <View key={employee.id} style={styles.tableRow}><Text style={[styles.tdStrong, { flex: 2 }]}>{employee.name} · {displayEmployeeId(employee)}</Text><View style={styles.tableCell}><Badge tone={attendanceTone(employee.attendance)}>{employee.attendance}</Badge></View><Text style={styles.td}>{employee.punchIn}</Text></View>)}
           </View>
           <Button title="View team attendance" variant="soft" small onPress={() => setTab('Attendance Management')} />
         </View>
@@ -2977,19 +3752,23 @@ function App() {
         <SectionTitle title="Assigned team payroll" subtitle="Payroll status for your assigned employees." />
         <View style={styles.dataTable}>
           <View style={styles.tableHeader}><Text style={[styles.th, { flex: 2 }]}>EMPLOYEE</Text><Text style={styles.th}>NET PAY</Text><Text style={styles.th}>PAYMENT</Text></View>
-          {visibleEmployees.slice(0, 5).map((employee) => <View key={employee.id} style={styles.tableRow}><Text style={[styles.tdStrong, { flex: 2 }]}>{employee.name}</Text><Text style={styles.tdStrong}>{money(netSalary(employee, payrollMonth))}</Text><View style={styles.tableCell}><Badge tone={employee.paid ? 'green' : 'amber'}>{employee.paid ? 'Paid' : 'Pending'}</Badge></View></View>)}
+          {visibleEmployees.slice(0, 5).map((employee) => <View key={employee.id} style={styles.tableRow}><Text style={[styles.tdStrong, { flex: 2 }]}>{employee.name} · {displayEmployeeId(employee)}</Text><Text style={styles.tdStrong}>{money(netSalary(employee, payrollMonth))}</Text><View style={styles.tableCell}><Badge tone={employee.paid ? 'green' : 'amber'}>{employee.paid ? 'Paid' : 'Pending'}</Badge></View></View>)}
         </View>
-        <Button title="View payroll management" variant="soft" small onPress={() => setTab('Payroll Management')} />
+        <View style={styles.rowActions}>
+          <Button title="View payroll management" variant="soft" small onPress={() => setTab('Payroll Management')} />
+          {hasLoanAccess && <Button title="View loan management" variant="outline" small onPress={() => setTab('Loan Management')} />}
+        </View>
       </View>}
       {!hasAttendanceAccess && !hasPayrollAccess && !hasLoanAccess && <View style={styles.notice}>
         <Text style={styles.noticeTitle}>No management modules assigned</Text>
-        <Text style={styles.noticeText}>Contact the Super Admin to request Attendance, Payroll, or Loan Management access.</Text>
+        <Text style={styles.noticeText}>Contact the Super Admin to request Attendance or Payroll access.</Text>
       </View>}
     </>;
   };
 
-  const renderAdmins = () => (
-    <>
+  const renderAdmins = () => {
+    if (!isSuper) return null;
+    return <>
       <SectionTitle title="Admin accounts" subtitle="Assign modules and employees. Employees can be assigned to multiple admins." action={<View style={styles.rowActions}><Button title="+ Add employee" variant="outline" small onPress={() => showModal('newEmployee', {})} /><Button title="+ Add admin" small onPress={() => showModal('newAdmin', { employeeIds: [], salary: '20000', accessModule: 'attendance', modulePermissions: ['attendance'] })} /></View>} />
       {isSuper && <View style={styles.panel}>
         <SectionTitle title="Super Admin account" subtitle="Organisation-wide access." />
@@ -3014,7 +3793,7 @@ function App() {
         <Metric label="ADMIN PAYMENTS PENDING" value={activeAdmins.filter((admin) => !admin.paid).length} detail={payrollMonth} tone="amber" />
       </View>
       {isSuper && <View style={styles.panel}>
-        <SectionTitle title="Admin attendance" subtitle={`Super Admin-only admin attendance and shift records · ${attendanceDateLabel}.`} action={<Button title="Sync biometric" variant="outline" small onPress={() => showModal('biometricSync', { endpoint: biometricEndpoint, token: biometricToken })} />} />
+        <SectionTitle title="Admin attendance" action={<Button title="Sync biometric" variant="outline" small onPress={() => showModal('biometricSync', { endpoint: biometricEndpoint, token: biometricToken })} />} />
         <ScrollView horizontal showsHorizontalScrollIndicator>
           <View style={{ minWidth: 2500 }}>
             <View style={styles.dataTable}>
@@ -3060,7 +3839,6 @@ function App() {
             </View>
           </View>
         </ScrollView>
-        <Text style={styles.caption}>* CL (Casual Leave) is excluded from the leave total.</Text>
       </View>}
       <View style={styles.adminGrid}>
         {admins.map((admin) => {
@@ -3078,24 +3856,13 @@ function App() {
                 ? <Button title="Deactivate" variant="outline" small onPress={() => deactivateAdminAccount(admin)} />
                 : <Button title="Reactivate" variant="soft" small onPress={() => reactivateAdminAccount(admin)} />)}
               <Button title="Delete" variant="danger" small onPress={() => deleteAdminAccount(admin)} />
-              {status !== 'archived' && <Button title="Manage team" variant="outline" small onPress={() => showModal('team', { id: admin.id, employeeIds: [...admin.employeeIds] })} />}
-              {status === 'active' && <>
-                <Button title="Replace employee" variant="outline" small onPress={() => showModal('replaceEmployee', { id: admin.id, outgoingId: null, incomingId: null })} />
-                <Button title="Admin salary" variant="outline" small onPress={() => openAdminSalaryEditor(admin)} />
-              </>}
-            </View>}
-            {!isSuper && <View style={styles.rowActions}>
-              <Button title="Edit admin" variant="soft" small onPress={() => showModal('editAdmin', { ...admin })} />
-              <Button title="Manage team" variant="outline" small onPress={() => showModal('team', { id: admin.id, employeeIds: [...admin.employeeIds] })} />
-              <Button title="Replace employee" variant="outline" small onPress={() => showModal('replaceEmployee', { id: admin.id, outgoingId: null, incomingId: null })} />
-              <Button title="Admin salary" variant="outline" small onPress={() => openAdminSalaryEditor(admin)} />
+              {status === 'active' && <Button title="Admin salary" variant="outline" small onPress={() => openAdminSalaryEditor(admin)} />}
             </View>}
           </View>;
         })}
       </View>
-      <View style={styles.panel}><SectionTitle title="Admin account access" subtitle="Admins sign in only with credentials created and distributed by the Super Admin." /><Text style={styles.bodyText}>There is no admin self-registration, employee login, or employee-facing application access in this model. Change an admin's email/password by editing the account.</Text></View>
-    </>
-  );
+    </>;
+  };
 
   const openEmployee = (employee) => {
     setSelectedEmployee(employee);
@@ -3128,6 +3895,7 @@ function App() {
     log(`${editingHolidayId ? 'Updated' : 'Added'} ${holiday.category.toLowerCase()} holiday "${name}" on ${date}.`);
     setHolidayDraft({ name: '', category: 'Public', date: liveDate, description: '' });
     setEditingHolidayId(null);
+    setShowHolidayForm(false);
     setHolidayCalendarMonth(new Date(parsedDate.getFullYear(), parsedDate.getMonth(), 1));
     setSelectedHolidayDate(date);
     setHolidayYearInput(String(parsedDate.getFullYear()));
@@ -3135,21 +3903,26 @@ function App() {
 
   const editHoliday = (holiday) => {
     if (!isSuper) return notify('Only the Super Admin can manage holidays.');
+    if (holiday.date < liveDate) return notify('Past holidays cannot be edited.');
     const date = new Date(`${holiday.date}T00:00:00`);
     setEditingHolidayId(holiday.id);
+    setShowHolidayForm(true);
     setHolidayDraft({ name: holiday.name, category: holiday.category, date: holiday.date, description: holiday.description || '' });
     setHolidayCalendarMonth(new Date(date.getFullYear(), date.getMonth(), 1));
     setSelectedHolidayDate(holiday.date);
     setHolidayYearInput(String(date.getFullYear()));
+    contentScrollRef.current?.scrollTo?.({ y: 0, animated: true });
   };
 
   const cancelHolidayEdit = () => {
     setEditingHolidayId(null);
+    setShowHolidayForm(false);
     setHolidayDraft({ name: '', category: 'Public', date: liveDate, description: '' });
   };
 
   const removeHoliday = (holiday) => {
     if (!isSuper) return notify('Only the Super Admin can manage holidays.');
+    if (holiday.date < liveDate) return notify('Past holidays cannot be deleted.');
     const confirmation = `Remove "${holiday.name}" from ${holiday.date}?`;
     const remove = () => {
       setHolidays((current) => current.filter((item) => item.id !== holiday.id));
@@ -3187,7 +3960,6 @@ function App() {
     return <>
       <View style={styles.detailBlock}>
         <Text style={styles.detailLabel}>MONTHLY ADMIN ATTENDANCE HISTORY</Text>
-        <Text style={styles.bodyText}>Daily admin attendance records are saved by date and retained when the workspace advances to a new day.</Text>
         <View style={styles.calendarHeader}>
           <Button title="Previous" variant="outline" small onPress={() => changeAttendanceCalendarMonth(-1)} />
           <Text style={styles.calendarMonth}>{attendanceCalendarMonth.toLocaleString('en-US', { month: 'long', year: 'numeric' })}</Text>
@@ -3213,22 +3985,6 @@ function App() {
             </Pressable>;
           })}
         </View>)}
-        <View style={styles.calendarLegend}>
-          <Text style={styles.calendarLegendText}>Sunday = holiday</Text>
-          <Text style={styles.calendarLegendText}>Purple = assigned holiday</Text>
-          <Text style={styles.calendarLegendText}>Select a date to view its record</Text>
-        </View>
-      </View>
-      <View style={styles.detailBlock}>
-        <Text style={styles.detailLabel}>{selectedDate.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</Text>
-        {selectedDate.getDay() === 0 && <Text style={styles.bodyText}>Holiday · Sunday</Text>}
-        {holidays.filter((holiday) => holiday.date === selectedAttendanceDate).map((holiday) => <Text key={holiday.id} style={styles.bodyText}>{holiday.category} holiday · {holiday.name}{holiday.description ? ` · ${holiday.description}` : ''}</Text>)}
-        {selectedRecord ? <>
-          <Text style={styles.detailValue}>Attendance · {selectedRecord.attendance}</Text>
-          <Text style={styles.bodyText}>Punch in {selectedRecord.punchIn || '—'} · Punch out {selectedRecord.punchOut || '—'}</Text>
-          <Text style={styles.bodyText}>Break {selectedRecord.breakIn || '—'} – {selectedRecord.breakOut || '—'} · Lunch out {selectedRecord.lunchOut || '—'} · Lunch in {selectedRecord.lunchIn || '—'}</Text>
-          {selectedRecord.updatedBy && <Text style={styles.bodyText}>Updated by · {selectedRecord.updatedBy}</Text>}
-        </> : <Text style={styles.bodyText}>No daily admin attendance record is stored for this date.</Text>}
       </View>
     </>;
   };
@@ -3264,7 +4020,6 @@ function App() {
     return <>
       <View style={styles.detailBlock}>
         <Text style={styles.detailLabel}>MONTHLY ATTENDANCE HISTORY</Text>
-        <Text style={styles.bodyText}>Seeded employees include a complete November 2026 demo month. Daily records saved by assigned admins are date-stamped; weekdays without records show no record, and Sundays are holidays.</Text>
         <View style={styles.calendarHeader}>
           <Button title="Previous" variant="outline" small onPress={() => changeAttendanceCalendarMonth(-1)} />
           <Text style={styles.calendarMonth}>{attendanceCalendarMonth.toLocaleString('en-US', { month: 'long', year: 'numeric' })}</Text>
@@ -3296,11 +4051,6 @@ function App() {
             </Pressable>;
           })}
         </View>)}
-        <View style={styles.calendarLegend}>
-          <Text style={styles.calendarLegendText}>Sunday = holiday</Text>
-          <Text style={styles.calendarLegendText}>Purple = assigned holiday</Text>
-          <Text style={styles.calendarLegendText}>Select a date to view its record</Text>
-        </View>
       </View>
       <View style={styles.detailBlock}>
         <Text style={styles.detailLabel}>{selectedDate.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</Text>
@@ -3322,9 +4072,10 @@ function App() {
     </>;
   };
 
-  const renderEmployees = () => (
-    <>
-      <SectionTitle title={isSuper ? 'Employee directory' : 'Attendance management'} subtitle={`${isSuper ? 'Manage employee accounts and attendance.' : 'Manage attendance for your assigned team.'} ${attendanceDateLabel}.`} action={isSuper ? <Button title="Sync biometric" variant="outline" small onPress={() => showModal('biometricSync', { endpoint: biometricEndpoint, token: biometricToken })} /> : null} />
+  const renderEmployees = () => {
+    if (!isSuper && !hasAttendanceAccess) return null;
+    return <>
+      <SectionTitle title={isSuper ? 'Employee directory' : 'Attendance management'} action={isSuper ? <Button title="Sync biometric" variant="outline" small onPress={() => showModal('biometricSync', { endpoint: biometricEndpoint, token: biometricToken })} /> : null} />
       {isSuper && <View style={styles.choiceRow}>{[
         ['active', 'Active'],
         ['inactive', 'Inactive'],
@@ -3338,23 +4089,28 @@ function App() {
         <Metric label="PRESENT" value={visibleEmployees.filter((employee) => employee.attendance === 'Present').length} detail={attendanceDateLabel} tone="green" />
         <Metric label="LEAVES · CL EXCLUDED" value={visibleEmployees.reduce((sum, employee) => sum + countedLeaveDays(employee.leaves), 0)} detail={`${visibleEmployees.reduce((sum, employee) => sum + emergencyDays(employee.leaves), 0)} emergency days`} tone="amber" />
       </View>
-      {(isSuper || hasAttendanceAccess) && <View style={styles.panel}>
-        <SectionTitle title="Attendance reports" subtitle={isSuper ? 'Select an employee and month to print or save a PDF.' : 'Download a monthly attendance report for an assigned employee.'} />
-        <View style={styles.reportControls}>
+      {(isSuper || hasAttendanceAccess) && <View style={[styles.panel, showAttendanceEmployeePicker && styles.panelRaised]}>
+        <SectionTitle title="Attendance reports" />
+        <View style={[styles.reportControls, showAttendanceEmployeePicker && styles.reportControlsRaised]}>
           <View style={[styles.field, styles.reportEmployeeField]}>
             <Text style={styles.fieldLabel}>Employee</Text>
             <Pressable onPress={() => setShowAttendanceEmployeePicker((current) => !current)} style={styles.selectControl} accessibilityRole="button">
-              <Text numberOfLines={1} style={styles.selectControlText}>{attendanceReportEmployee ? `${attendanceReportEmployee.name} · ${attendanceReportEmployee.id} · ${accountStatusLabel(accountStatus(attendanceReportEmployee))}` : 'Select employee'}</Text>
+              <Text numberOfLines={1} style={styles.selectControlText}>{attendanceReportEmployee ? `${attendanceReportEmployee.name} · ${displayEmployeeId(attendanceReportEmployee)} · ${accountStatusLabel(accountStatus(attendanceReportEmployee))}` : 'Select employee'}</Text>
               <Text style={styles.selectControlArrow}>{showAttendanceEmployeePicker ? '⌃' : '⌄'}</Text>
             </Pressable>
-            {showAttendanceEmployeePicker && <ScrollView style={styles.selectOptions} nestedScrollEnabled>
-              {attendanceReportEmployees.map((employee) => <Pressable key={employee.id} onPress={() => {
-                setAttendanceReportEmployeeId(employee.id);
-                setShowAttendanceEmployeePicker(false);
-              }} style={styles.selectOption}>
-                <Text style={styles.selectOptionText}>{employee.name} · {employee.id}</Text>
-                <Badge tone={accountStatus(employee) === 'active' ? 'green' : accountStatus(employee) === 'inactive' ? 'amber' : 'red'}>{accountStatusLabel(accountStatus(employee))}</Badge>
-              </Pressable>)}
+            {showAttendanceEmployeePicker && <ScrollView style={styles.selectOptions} nestedScrollEnabled showsVerticalScrollIndicator>
+              {attendanceReportEmployees.map((employee) => {
+                const isSelected = attendanceReportEmployee?.id === employee.id;
+                return (
+                  <Pressable key={employee.id} onPress={() => {
+                    setAttendanceReportEmployeeId(employee.id);
+                    setShowAttendanceEmployeePicker(false);
+                  }} style={[styles.selectOption, isSelected && styles.selectOptionActive]}>
+                    <Text style={[styles.selectOptionText, isSelected && styles.selectOptionTextActive]}>{employee.name} · {displayEmployeeId(employee)}</Text>
+                    <Badge tone={accountStatus(employee) === 'active' ? 'green' : accountStatus(employee) === 'inactive' ? 'amber' : 'red'}>{accountStatusLabel(accountStatus(employee))}</Badge>
+                  </Pressable>
+                );
+              })}
               {!attendanceReportEmployees.length && <Empty text="No assigned employees are available." />}
             </ScrollView>}
           </View>
@@ -3363,7 +4119,6 @@ function App() {
           </View>
           <Button title="Download attendance report PDF" onPress={downloadAttendanceReport} disabled={!attendanceReportEmployee || !/^\d{4}-\d{2}$/.test(attendanceReportMonth)} />
         </View>
-        <Text style={styles.caption}>The report uses saved daily attendance records. Missing weekdays are shown as “No record”; demo entries are excluded.</Text>
       </View>}
       {isSuper && <View style={styles.panel}>
         <SectionTitle title="Employee Excel" subtitle="Import new employee records or export the current directory." />
@@ -3372,7 +4127,6 @@ function App() {
           <Button title="Export employees" variant="outline" onPress={() => exportEmployeesWorkbook(false)} />
           <Button title="Download import template" variant="outline" onPress={() => exportEmployeesWorkbook(true)} />
         </View>
-        <Text style={styles.caption}>Imports accept .xlsx files with a header row. Only new records are created; duplicate or invalid email rows are skipped. Unprovided salary amounts are imported as 0; missing PF/ESI columns receive sample values.</Text>
       </View>}
       <View style={styles.panel}>
         <ScrollView horizontal showsHorizontalScrollIndicator>
@@ -3400,7 +4154,7 @@ function App() {
                   .join(', ');
                 const status = accountStatus(employee);
                 return <View key={employee.id} style={styles.tableRow}>
-                  <View style={{ flex: 1.6 }}><Text style={styles.tdStrong}>{employee.name}</Text><Text style={styles.tdSmall}>{employee.title} · {employee.department}</Text>{isSuper && <Badge tone={status === 'active' ? 'green' : status === 'inactive' ? 'amber' : 'red'}>{accountStatusLabel(status)}</Badge>}</View>
+                  <View style={{ flex: 1.6 }}><Text style={styles.tdStrong}>{employee.name} · {displayEmployeeId(employee)}</Text><Text style={styles.tdSmall}>{employee.title} · {employee.department}</Text>{isSuper && <Badge tone={status === 'active' ? 'green' : status === 'inactive' ? 'amber' : 'red'}>{accountStatusLabel(status)}</Badge>}</View>
                   <View style={[styles.tableCell, { flex: 1.1 }]}><Badge tone={attendanceTone(employee.attendance)}>{employee.attendance}</Badge></View>
                   <Text style={styles.td}>{employee.punchIn}</Text>
                   <Text style={styles.td}>{employee.punchOut}</Text>
@@ -3414,12 +4168,11 @@ function App() {
                   <Text style={[styles.td, { flex: 1.1 }]}>{overTiming(employee) || '—'}</Text>
                   <Text style={styles.td}>{countedLeaveDays(employee.leaves)}</Text>
                   <Text style={[styles.td, { flex: 1.1 }]}>{assignedAdminNames || 'Unassigned'}</Text>
-                  <View style={[styles.tableCell, { flex: 4.5, flexWrap: 'wrap', gap: 4 }]}>
+                  <View style={[styles.tableCell, styles.employeeActionsCell]}>
                     <Button title="Details" variant="soft" small onPress={() => openEmployee(employee)} />
                     {isSuper && <>
                       {status !== 'archived' && <>
                         <Button title="Edit" variant="outline" small onPress={() => showModal('editEmployee', { ...employee })} />
-                        <Button title="Edit attendance" variant="soft" small onPress={() => showModal('attendance', { ...employee, leaveType: 'None', leaveDays: '0', extraLeaves: String(employeeExtraLeaveDays(employee)) })} />
                         {status === 'active'
                           ? <Button title="Deactivate" variant="outline" small onPress={() => deactivateEmployeeRecord(employee)} />
                           : <Button title="Reactivate" variant="soft" small onPress={() => reactivateEmployeeRecord(employee)} />}
@@ -3440,19 +4193,19 @@ function App() {
             </View>
           </View>
         </ScrollView>
-        <Text style={styles.caption}>* CL (Casual Leave) is excluded from leave totals. Lunch out/in punches are timestamped automatically when recorded. Admins can only manage their assigned employees.</Text>
         {!filteredEmployees.length && <Empty text="No matching employees." />}
       </View>
-    </>
-  );
+    </>;
+  };
 
   const renderPayroll = () => {
+    if (!isSuper) return null;
     const total = activeEmployees.reduce((sum, employee) => sum + netSalary(employee, payrollMonth), 0);
     const pendingPayrollSubmissions = activeEmployees.flatMap((employee) => (employee.payrollSubmissions || [])
       .filter((submission) => submission.status === 'Pending' && submission.payrollMonth === payrollMonth)
       .map((submission) => ({ employee, submission })));
     return <>
-      <SectionTitle title="Payroll & payslips" subtitle={`Salary calculations for ${payrollMonth}. Mark all employee and admin salaries paid before advancing to the next month.`} action={<Button title="Next payroll month" variant="outline" small onPress={advancePayrollMonth} />} />
+      <SectionTitle title="Payroll & payslips" subtitle={`Salary calculations for ${payrollMonth}.`} action={<Button title="Next payroll month" variant="outline" small onPress={advancePayrollMonth} />} />
       <View style={styles.metrics}>
         <Metric label="TOTAL NET PAYROLL" value={money(total)} detail="employees · after deductions" />
         <Metric label="PAYMENTS PENDING" value={activeEmployees.filter((employee) => !employee.paid).length} detail="update after review" tone="amber" />
@@ -3482,7 +4235,7 @@ function App() {
               <Text style={[styles.th, { flex: 1.4 }]}>EMPLOYEE</Text><Text style={styles.th}>BASE SALARY</Text><Text style={styles.th}>OT</Text><Text style={styles.th}>ESI</Text><Text style={styles.th}>PF</Text><Text style={styles.th}>EXTRA LEAVE</Text><Text style={[styles.th, { flex: 1.3 }]}>EXTRA LEAVE DEDUCTION</Text><Text style={styles.th}>LOAN</Text><Text style={[styles.th, { flex: 1.1 }]}>LOAN DEDUCTION</Text><Text style={[styles.th, { flex: 1.2 }]}>LOAN BALANCE</Text><Text style={[styles.th, { flex: 0.8 }]}>MONTHS LEFT</Text><Text style={styles.th}>NET SALARY</Text><Text style={styles.th}>PAYMENT</Text><Text style={[styles.th, { flex: 2.4 }]}>ACTIONS</Text>
             </View>
             {activeEmployees.map((employee) => <View key={employee.id} style={styles.tableRow}>
-              <View style={{ flex: 1.4 }}><Text style={styles.tdStrong}>{employee.name}</Text><Text style={styles.tdSmall}>{activeAdmins.filter((admin) => admin.employeeIds.includes(employee.id)).map((admin) => admin.name).join(', ') || 'Unassigned'}</Text></View>
+              <View style={{ flex: 1.4 }}><Text style={styles.tdStrong}>{employee.name} · {displayEmployeeId(employee)}</Text><Text style={styles.tdSmall}>{activeAdmins.filter((admin) => admin.employeeIds.includes(employee.id)).map((admin) => admin.name).join(', ') || 'Unassigned'}</Text></View>
               <Text style={styles.td}>{money(employee.base)}</Text><Text style={styles.td}>{money(employeeOvertimeBonus(employee))}</Text><Text style={styles.td}>{money(employee.esi)}</Text><Text style={styles.td}>{money(employee.pf)}</Text>
               <Text style={styles.td}>{employeeExtraLeaveDays(employee)} days</Text><Text style={[styles.td, { flex: 1.3 }]}>{money(extraLeaveDeduction(employee))}</Text>
               <Text style={styles.td}>{money(Number(employee.loanPrincipal) || 0)}</Text><Text style={[styles.td, { flex: 1.1 }]}>{money(loanDeduction(employee, payrollMonth))}</Text><Text style={[styles.td, { flex: 1.2 }]}>{money(loanBalance(employee))}</Text><Text style={[styles.td, { flex: 0.8 }]}>{loanMonthsRemaining(employee)}</Text>
@@ -3492,42 +4245,43 @@ function App() {
             </View>)}
           </View>
         </ScrollView>
-        <Text style={styles.caption}>Net = base + OT − ESI − PF − extra-leave deduction − loan installment. New profiles use editable demo PF/ESI amounts; verify the values against organisational policy. Casual Leave is excluded.</Text>
       </View>
     </>;
   };
 
-  const renderTeamPayroll = () => <>
-    <SectionTitle title="Payroll management" subtitle={`Review assigned payroll and submit changes for Super Admin approval · ${payrollMonth}.`} action={<Button title="Download assigned payroll report" variant="outline" small onPress={generatePayrollReport} />} />
-    <View style={styles.metrics}>
-      <Metric label="TEAM NET PAYROLL" value={money(visibleEmployees.reduce((sum, employee) => sum + netSalary(employee, payrollMonth), 0))} detail="after deductions" />
-      <Metric label="PAYMENTS PENDING" value={visibleEmployees.filter((employee) => !employee.paid).length} detail={payrollMonth} tone="amber" />
-      <Metric label="PAYMENTS COMPLETE" value={visibleEmployees.filter((employee) => employee.paid).length} detail="assigned employees" tone="green" />
-    </View>
-    <View style={styles.panel}>
-      <ScrollView horizontal showsHorizontalScrollIndicator>
-        <View style={{ minWidth: hasLoanAccess ? 2050 : 1750 }}>
-          <View style={styles.tableHeader}><Text style={[styles.th, { flex: 1.5 }]}>EMPLOYEE</Text><Text style={styles.th}>BASE SALARY</Text><Text style={styles.th}>OT</Text><Text style={styles.th}>ESI</Text><Text style={styles.th}>PF</Text><Text style={styles.th}>EXTRA LEAVE</Text><Text style={[styles.th, { flex: 1.2 }]}>EXTRA LEAVE DEDUCTION</Text>{hasLoanAccess && <Text style={styles.th}>LOAN</Text>}<Text style={[styles.th, { flex: 1.1 }]}>LOAN DEDUCTION</Text>{hasLoanAccess && <><Text style={[styles.th, { flex: 1.2 }]}>LOAN BALANCE</Text><Text style={[styles.th, { flex: 0.8 }]}>MONTHS LEFT</Text></>}<Text style={styles.th}>NET SALARY</Text><Text style={styles.th}>PAYMENT</Text><Text style={[styles.th, { flex: 1.8 }]}>ACTIONS</Text></View>
-          {visibleEmployees.map((employee) => {
-            const hasPendingChange = (employee.payrollSubmissions || []).some((submission) => submission.payrollMonth === payrollMonth && submission.status === 'Pending');
-            return <View key={employee.id} style={styles.tableRow}>
-              <View style={{ flex: 1.5 }}><Text style={styles.tdStrong}>{employee.name}</Text><Text style={styles.tdSmall}>{employee.title} · {employee.department}</Text></View>
-              <Text style={styles.td}>{money(employee.base)}</Text><Text style={styles.td}>{money(employeeOvertimeBonus(employee))}</Text><Text style={styles.td}>{money(employee.esi)}</Text><Text style={styles.td}>{money(employee.pf)}</Text>
-              <Text style={styles.td}>{employeeExtraLeaveDays(employee)} days</Text><Text style={[styles.td, { flex: 1.2 }]}>{money(extraLeaveDeduction(employee))}</Text>
-              {hasLoanAccess && <Text style={styles.td}>{money(Number(employee.loanPrincipal) || 0)}</Text>}<Text style={[styles.td, { flex: 1.1 }]}>{money(loanDeduction(employee, payrollMonth))}</Text>{hasLoanAccess && <><Text style={[styles.td, { flex: 1.2 }]}>{money(loanBalance(employee))}</Text><Text style={[styles.td, { flex: 0.8 }]}>{loanMonthsRemaining(employee)}</Text></>}
-              <Text style={styles.tdStrong}>{money(netSalary(employee, payrollMonth))}</Text>
-              <View style={styles.tableCell}><View><Badge tone={employee.paid ? 'green' : 'amber'}>{employee.paid ? 'Paid' : 'Pending'}</Badge>{hasPendingChange && <Badge tone="blue">Review pending</Badge>}{employee.paymentMethod && <Text style={styles.tdSmall}>{employee.paymentMethod}</Text>}</View></View>
-              <View style={[styles.tableCell, { flex: 1.8, flexWrap: 'wrap' }]}>
-                <Button title={hasPendingChange ? 'Awaiting review' : 'Request update'} variant="outline" small disabled={hasPendingChange || employee.paid} onPress={() => openPayrollEditor(employee)} />
-                <Button title="Download PDF" variant="outline" small onPress={() => generatePayslip(employee)} />
-              </View>
-            </View>;
-          })}
-        </View>
-      </ScrollView>
-      <Text style={styles.caption}>Payroll edits are submitted to the Super Admin. Submitted salary data is not applied and cannot be paid until approved.</Text>
-    </View>
-  </>;
+  const renderTeamPayroll = () => {
+    if (!isAdmin || !hasPayrollAccess) return null;
+    return <>
+      <SectionTitle title="Payroll management" action={<Button title="Download assigned payroll report" variant="outline" small onPress={generatePayrollReport} />} />
+      <View style={styles.metrics}>
+        <Metric label="TEAM NET PAYROLL" value={money(visibleEmployees.reduce((sum, employee) => sum + netSalary(employee, payrollMonth), 0))} detail="after deductions" />
+        <Metric label="PAYMENTS PENDING" value={visibleEmployees.filter((employee) => !employee.paid).length} detail={payrollMonth} tone="amber" />
+        <Metric label="PAYMENTS COMPLETE" value={visibleEmployees.filter((employee) => employee.paid).length} detail="assigned employees" tone="green" />
+      </View>
+      <View style={styles.panel}>
+        <ScrollView horizontal showsHorizontalScrollIndicator>
+          <View style={{ minWidth: hasLoanAccess ? 2150 : 1850 }}>
+            <View style={styles.tableHeader}><Text style={[styles.th, { flex: 1.5 }]}>EMPLOYEE</Text><Text style={styles.th}>BASE SALARY</Text><Text style={styles.th}>OT</Text><Text style={styles.th}>ESI</Text><Text style={styles.th}>PF</Text><Text style={styles.th}>EXTRA LEAVE</Text><Text style={[styles.th, { flex: 1.2 }]}>EXTRA LEAVE DEDUCTION</Text>{hasLoanAccess && <Text style={styles.th}>LOAN</Text>}<Text style={[styles.th, { flex: 1.1 }]}>LOAN DEDUCTION</Text>{hasLoanAccess && <><Text style={[styles.th, { flex: 1.2 }]}>LOAN BALANCE</Text><Text style={[styles.th, { flex: 0.8 }]}>MONTHS LEFT</Text></>}<Text style={styles.th}>NET SALARY</Text><Text style={styles.th}>PAYMENT</Text><Text style={[styles.th, { flex: 2.6 }]}>ACTIONS</Text></View>
+            {visibleEmployees.map((employee) => {
+              const hasPendingChange = (employee.payrollSubmissions || []).some((submission) => submission.payrollMonth === payrollMonth && submission.status === 'Pending');
+              return <View key={employee.id} style={styles.tableRow}>
+                <View style={{ flex: 1.5 }}><Text style={styles.tdStrong}>{employee.name} · {displayEmployeeId(employee)}</Text><Text style={styles.tdSmall}>{employee.title} · {employee.department}</Text></View>
+                <Text style={styles.td}>{money(employee.base)}</Text><Text style={styles.td}>{money(employeeOvertimeBonus(employee))}</Text><Text style={styles.td}>{money(employee.esi)}</Text><Text style={styles.td}>{money(employee.pf)}</Text>
+                <Text style={styles.td}>{employeeExtraLeaveDays(employee)} days</Text><Text style={[styles.td, { flex: 1.2 }]}>{money(extraLeaveDeduction(employee))}</Text>
+                {hasLoanAccess && <Text style={styles.td}>{money(Number(employee.loanPrincipal) || 0)}</Text>}<Text style={[styles.td, { flex: 1.1 }]}>{money(loanDeduction(employee, payrollMonth))}</Text>{hasLoanAccess && <><Text style={[styles.td, { flex: 1.2 }]}>{money(loanBalance(employee))}</Text><Text style={[styles.td, { flex: 0.8 }]}>{loanMonthsRemaining(employee)}</Text></>}
+                <Text style={styles.tdStrong}>{money(netSalary(employee, payrollMonth))}</Text>
+                <View style={styles.tableCell}><View><Badge tone={employee.paid ? 'green' : 'amber'}>{employee.paid ? 'Paid' : 'Pending'}</Badge>{hasPendingChange && <Badge tone="blue">Review pending</Badge>}{employee.paymentMethod && <Text style={styles.tdSmall}>{employee.paymentMethod}</Text>}</View></View>
+                <View style={[styles.tableCell, { flex: 2.6, flexDirection: 'row', alignItems: 'center', flexWrap: 'nowrap', gap: 6 }]}>
+                  <Button title={hasPendingChange ? 'Awaiting review' : 'Request update'} variant="outline" small disabled={hasPendingChange || employee.paid} onPress={() => openPayrollEditor(employee)} />
+                  <Button title="Download PDF" variant="outline" small onPress={() => generatePayslip(employee)} />
+                </View>
+              </View>;
+            })}
+          </View>
+        </ScrollView>
+      </View>
+    </>;
+  };
 
   const renderAdminPayroll = () => {
     if (!isSuper) return null;
@@ -3580,7 +4334,6 @@ function App() {
             </View>)}
           </View>
         </ScrollView>
-        <Text style={styles.caption}>Net = base + OT − ESI − PF − extra-leave deduction − loan installment. Casual Leave is excluded. OT is calculated from the admin’s shift and punch times.</Text>
       </View>
     </>;
   };
@@ -3610,7 +4363,7 @@ function App() {
     return <>
       <SectionTitle
         title="Loan management"
-        subtitle={isSuper ? 'Record loans issued in person, update terms, and track payroll repayments for employees and admins.' : 'View loan balances and repayment history for your assigned team. Only the Super Admin can record or edit loans.'}
+        subtitle={isSuper ? undefined : 'View loan balances and repayment history for your assigned team. Only the Super Admin can record or edit loans.'}
         action={isSuper ? <Button title="Record loan" small onPress={() => openLoanEditor('employee')} /> : null}
       />
       <View style={styles.metrics}>
@@ -3630,7 +4383,7 @@ function App() {
         return <View style={styles.panel} key={`${personType}-${person.id}-${request.id}`}>
           <View style={[styles.adminCardHead, { marginBottom: 10 }]}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.cardTitle}>{person.name} · {personType === 'employee' ? 'Employee' : 'Admin'}</Text>
+              <Text style={styles.cardTitle}>{person.name} · {personType === 'employee' ? displayEmployeeId(person) : displayAdminId(person)} · {personType === 'employee' ? 'Employee' : 'Admin'}</Text>
               <Text style={styles.cardSub}>{person.email}</Text>
             </View>
             <Badge tone={statusTone[status] || 'blue'}>{status}</Badge>
@@ -3675,26 +4428,40 @@ function App() {
     return <>
       <SectionTitle
         title={isSuper ? 'Holiday management' : 'Holiday calendar'}
-        subtitle={isSuper
-          ? 'Create and maintain the organisation-wide government, public, company and festival holiday calendar.'
-          : 'View holidays assigned by the Super Admin for your team and attendance calendar.'}
+        subtitle={isSuper ? undefined : 'View holidays assigned by the Super Admin for your team and attendance calendar.'}
+        action={isSuper ? (
+          <Button
+            title={showHolidayForm ? 'Close' : '+ Add holiday'}
+            variant={showHolidayForm ? 'outline' : 'primary'}
+            small
+            onPress={() => {
+              if (showHolidayForm) {
+                cancelHolidayEdit();
+              } else {
+                setEditingHolidayId(null);
+                setHolidayDraft({ name: '', category: 'Public', date: liveDate, description: '' });
+                setShowHolidayForm(true);
+              }
+            }}
+          />
+        ) : null}
       />
-      {isSuper && <View style={styles.panel}>
+      {isSuper && showHolidayForm && <View style={styles.panel}>
         <SectionTitle
           title={editingHolidayId ? 'Edit holiday' : 'Add holiday'}
-          subtitle="Changes are distributed automatically to applicable employee and admin calendars."
         />
         <Field label="Holiday name *" value={holidayDraft.name} onChangeText={(value) => setHolidayDraft({ ...holidayDraft, name: value })} placeholder="Holiday name" />
         <Text style={styles.fieldLabel}>Holiday category *</Text>
         <View style={styles.choiceRow}>{HOLIDAY_CATEGORIES.map((category) => <Pressable key={category} onPress={() => setHolidayDraft({ ...holidayDraft, category })} style={[styles.choice, holidayDraft.category === category && styles.choiceActive]}><Text style={[styles.choiceText, holidayDraft.category === category && styles.choiceTextActive]}>{category}</Text></Pressable>)}</View>
         <Field label="Holiday date *" value={holidayDraft.date} onChangeText={(value) => setHolidayDraft({ ...holidayDraft, date: value })} inputType="date" min={liveDate} />
         <Field label="Description (optional)" value={holidayDraft.description} onChangeText={(value) => setHolidayDraft({ ...holidayDraft, description: value })} placeholder="Additional holiday details" multiline />
-        <Button title={editingHolidayId ? 'Save holiday changes' : 'Add Holiday'} onPress={saveHoliday} />
-        {editingHolidayId && <Button title="Cancel edit" variant="outline" onPress={cancelHolidayEdit} />}
+        <View style={styles.rowActions}>
+          <Button title={editingHolidayId ? 'Save holiday changes' : 'Add Holiday'} small onPress={saveHoliday} />
+          <Button title="Cancel" variant="outline" small onPress={cancelHolidayEdit} />
+        </View>
       </View>}
       {!isSuper && <View style={styles.notice}>
         <Text style={styles.noticeTitle}>View-only holiday calendar</Text>
-        <Text style={styles.noticeText}>Only the Super Admin can add, edit or remove holidays. These holidays are shared with your assigned employees automatically.</Text>
       </View>}
       <View style={styles.metrics}>
         {HOLIDAY_CATEGORIES.map((category, index) => <Metric key={category} label={`${category.toUpperCase()} HOLIDAYS`} value={yearHolidays.filter((holiday) => holiday.category === category).length} detail={`calendar year ${year}`} tone={['blue', 'green', 'amber', 'blue'][index]} />)}
@@ -3722,10 +4489,6 @@ function App() {
             </Pressable>;
           })}
         </View>)}
-        <View style={styles.calendarLegend}>
-          <Text style={styles.calendarLegendText}>Purple = assigned holiday</Text>
-          <Text style={styles.calendarLegendText}>Select a date to view its details</Text>
-        </View>
         <View style={styles.detailBlock}>
           <Text style={styles.detailLabel}>{new Date(`${selectedHolidayDate}T00:00:00`).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</Text>
           {selectedHolidays.length
@@ -3734,21 +4497,28 @@ function App() {
         </View>
       </View>
       {!isSuper && hasAttendanceAccess && ownAdmin && <View style={styles.panel}>
-        <SectionTitle title="My attendance calendar" subtitle="View your dated attendance records and the holidays assigned by the Super Admin." />
+        <SectionTitle title="My attendance calendar" />
         {renderAdminAttendanceHistory(ownAdmin)}
       </View>}
       <View style={styles.panel}>
-        <SectionTitle title={`Assigned holidays · ${year}`} subtitle="This organisation-wide list is reflected in the relevant attendance calendars." />
-        {yearHolidays.map((holiday) => <View key={holiday.id} style={styles.holidayRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.detailValue}>{holiday.date} · {holiday.name}</Text>
-            <Text style={styles.bodyText}>{holiday.category}{holiday.description ? ` · ${holiday.description}` : ''}</Text>
-          </View>
-          {isSuper && <View style={styles.rowActions}>
-            <Button title="Edit" variant="soft" small onPress={() => editHoliday(holiday)} />
-            <Button title="Delete" variant="danger" small onPress={() => removeHoliday(holiday)} />
-          </View>}
-        </View>)}
+        <SectionTitle title={`Assigned holidays · ${year}`} />
+        {yearHolidays.map((holiday) => {
+          const isPastHoliday = holiday.date < liveDate;
+          return <View key={holiday.id} style={styles.holidayRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.detailValue}>{holiday.date} · {holiday.name}</Text>
+              <Text style={styles.bodyText}>{holiday.category}{holiday.description ? ` · ${holiday.description}` : ''}</Text>
+            </View>
+            {isSuper && (isPastHoliday ? (
+              <Badge tone="amber">Past</Badge>
+            ) : (
+              <View style={styles.rowActions}>
+                <Button title="Edit" variant="soft" small onPress={() => editHoliday(holiday)} />
+                <Button title="Delete" variant="danger" small onPress={() => removeHoliday(holiday)} />
+              </View>
+            ))}
+          </View>;
+        })}
         {!yearHolidays.length && <Empty text={`No holidays are assigned for ${year}.`} />}
       </View>
     </>;
@@ -3777,19 +4547,14 @@ function App() {
       };
     });
     return <View style={styles.detailBlock}>
-      <Text style={styles.detailLabel}>ADMIN MODULE ACCESS</Text>
-      <Text style={styles.bodyText}>Dashboard and the holiday calendar are available to all active admins.</Text>
+      <Text style={[styles.detailLabel, { marginBottom: 8 }]}>ADMIN MODULE ACCESS</Text>
       {ADMIN_MODULE_PERMISSIONS.map((module) => {
         const checked = selectedPermissions.includes(module.key);
         return <Pressable key={module.key} onPress={() => togglePermission(module.key)} style={styles.checkRow} accessibilityRole="checkbox" accessibilityState={{ checked }}>
           <Text style={[styles.checkBox, checked && styles.checkBoxOn]}>{checked ? '✓' : ''}</Text>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.checkLabel}>{module.label}{module.key === 'loans' ? ' · view only' : ''}</Text>
-            <Text style={styles.caption}>{module.description}</Text>
-          </View>
+          <Text style={styles.checkLabel}>{module.label}</Text>
         </Pressable>;
       })}
-      <Text style={styles.caption}>Only the Super Admin can record, edit, or issue loans.</Text>
     </View>;
   };
 
@@ -3797,17 +4562,18 @@ function App() {
     <>
       <Text style={[styles.cardTitle, { marginBottom: 10 }]}>Personal Information</Text>
       <Field label="Name *" value={draft.name || ''} onChangeText={(value) => setDraft({ ...draft, name: value })} placeholder="Full name" />
-      <Field label="Date of birth *" value={draft.dob || ''} onChangeText={(value) => setDraft({ ...draft, dob: value })} placeholder="YYYY-MM-DD" />
+      <DobPickerField label="Date of birth *" value={draft.dob || ''} onChangeText={(value) => setDraft({ ...draft, dob: value })} maxDate={liveDate} />
       <Text style={styles.fieldLabel}>Gender *</Text>
       <View style={styles.choiceRow}>{['Male', 'Female', 'Other'].map((option) => <Pressable key={option} onPress={() => setDraft({ ...draft, gender: option })} style={[styles.choice, draft.gender === option && styles.choiceActive]}><Text style={[styles.choiceText, draft.gender === option && styles.choiceTextActive]}>{option}</Text></Pressable>)}</View>
-      <Field label="Contact number *" value={draft.phone || ''} onChangeText={(value) => setDraft({ ...draft, phone: value })} keyboardType="phone-pad" />
+      <Field label="Contact number *" value={draft.phone || ''} onChangeText={(value) => setDraft({ ...draft, phone: value })} keyboardType="phone-pad" placeholder="10-digit phone number" />
       <Field label={`${emailLabel} *`} value={draft.email || ''} onChangeText={(value) => setDraft({ ...draft, email: value })} keyboardType="email-address" placeholder="name@gmail.com" editable={emailEditable} />
       {!emailEditable && <Text style={styles.caption}>Only the Super Admin can change an employee email address.</Text>}
       {extraFields}
       <Field label="Residential address *" value={draft.residentialAddress || ''} onChangeText={(value) => setDraft({ ...draft, residentialAddress: value })} multiline />
-      <Field label="Emergency contact details *" value={draft.emergencyContact || ''} onChangeText={(value) => setDraft({ ...draft, emergencyContact: value })} placeholder="Name & phone number" />
+      <Field label="PIN code *" value={draft.pinCode || ''} onChangeText={(value) => setDraft({ ...draft, pinCode: value })} keyboardType="numeric" placeholder="6-digit PIN code" />
+      <Field label="Emergency contact *" value={draft.emergencyContact || ''} onChangeText={(value) => setDraft({ ...draft, emergencyContact: value })} keyboardType="phone-pad" placeholder="10-digit phone number" />
       <Field label="Aadhaar number *" value={draft.aadhaarNumber || ''} onChangeText={(value) => setDraft({ ...draft, aadhaarNumber: value })} keyboardType="numeric" placeholder="12-digit Aadhaar number" />
-      <Field label="PAN number *" value={draft.panNumber || ''} onChangeText={(value) => setDraft({ ...draft, panNumber: value })} placeholder="e.g. ABCDE1234F" />
+      <Field label="PAN number *" value={draft.panNumber || ''} onChangeText={(value) => setDraft({ ...draft, panNumber: value.toUpperCase() })} placeholder="e.g. ABCDE1234F" />
     </>
   );
 
@@ -3816,8 +4582,8 @@ function App() {
       <Text style={[styles.cardTitle, { marginTop: 8, marginBottom: 10 }]}>Bank Information</Text>
       <Field label="Account holder name *" value={draft.bankAccountHolder || ''} onChangeText={(value) => setDraft({ ...draft, bankAccountHolder: value })} />
       <Field label="Bank name *" value={draft.bankName || ''} onChangeText={(value) => setDraft({ ...draft, bankName: value })} />
-      <Field label="Account number *" value={draft.bankAccountNumber || ''} onChangeText={(value) => setDraft({ ...draft, bankAccountNumber: value })} keyboardType="numeric" />
-      <Field label="IFSC code *" value={draft.bankIfscCode || ''} onChangeText={(value) => setDraft({ ...draft, bankIfscCode: value })} placeholder="e.g. HDFC0001234" />
+      <Field label="Account number *" value={draft.bankAccountNumber || ''} onChangeText={(value) => setDraft({ ...draft, bankAccountNumber: value })} keyboardType="numeric" placeholder="9 to 18 digits" />
+      <Field label="IFSC code *" value={draft.bankIfscCode || ''} onChangeText={(value) => setDraft({ ...draft, bankIfscCode: value.toUpperCase() })} placeholder="e.g. HDFC0001234" />
       <Field label="Branch name *" value={draft.bankBranchName || ''} onChangeText={(value) => setDraft({ ...draft, bankBranchName: value })} />
       <Text style={styles.fieldLabel}>Account type *</Text>
       <View style={styles.choiceRow}>{['Savings', 'Current'].map((option) => <Pressable key={option} onPress={() => setDraft({ ...draft, bankAccountType: option })} style={[styles.choice, draft.bankAccountType === option && styles.choiceActive]}><Text style={[styles.choiceText, draft.bankAccountType === option && styles.choiceTextActive]}>{option}</Text></Pressable>)}</View>
@@ -3831,351 +4597,329 @@ function App() {
 
   return (
     <MotionContext.Provider value={reduceMotion}>
-    <View style={styles.app}>
-      <StatusBar barStyle="dark-content" />
-      {wide && <View style={styles.sidebar}>
-        <View style={styles.brandRow}><View style={styles.sidebarBrandMark}><Text style={styles.sidebarBrandMarkText}>H</Text></View><View><Text style={styles.sidebarBrandName}>HRMS</Text><Text style={styles.sidebarBrandSub}>PEOPLE OPERATIONS</Text></View></View>
-        <Text style={styles.navLabel}>WORKSPACE</Text>
-        {tabs.map((item) => <Pressable
-          key={item}
-          onPress={() => { setTab(item); setFilter(''); }}
-          onHoverIn={() => setHoveredTab(item)}
-          onHoverOut={() => setHoveredTab(null)}
-          style={[
-            styles.navItem,
-            Platform.OS === 'web' && !reduceMotion && styles.motionTransition,
-            tab === item && styles.navItemActive,
-            hoveredTab === item && Platform.OS === 'web' && !reduceMotion && styles.navItemHover,
-          ]}
-        ><Text style={[styles.navIcon, tab === item && styles.navIconActive]}>{({ Dashboard: '◫', Overview: '◫', Admins: '♙', 'Admin payroll': '$', Employees: '♧', 'My team': '♧', 'Attendance Management': '♧', 'Team payroll': '$', 'Payroll Management': '$', Payroll: '$', Loans: '↗', 'Loan Management': '↗', 'Holiday Management': '▦', 'Holiday calendar': '▦' })[item]}</Text><Text style={[styles.navText, tab === item && styles.navTextActive]}>{item}</Text></Pressable>)}
-        <View style={styles.sidebarFoot}><View style={styles.signedAvatar}><Text style={styles.signedAvatarText}>{user.name.split(' ').map((part) => part[0]).join('')}</Text></View><View style={{ flex: 1 }}><Text style={styles.signedName}>{user.name}</Text><Text style={styles.signedRole}>{isSuper ? 'Super Admin' : 'Admin'}</Text></View><Pressable onPress={() => setUser(null)}><Text style={styles.signOut}>↗</Text></Pressable></View>
-      </View>}
-      <View style={styles.main}>
-        <View style={[styles.topbar, !wide && styles.topbarCompact]}>
-          {!wide && <View style={styles.brandRow}><Text style={styles.brandName}>HRMS</Text></View>}
-          <View style={{ flex: 1 }} />
-          <Text style={[styles.topbarDate, !wide && styles.topbarCompactDate]}>{liveDateLabel}</Text>
-          <View style={styles.topbarDivider} />
-          <View style={[styles.userChip, !wide && styles.userChipCompact]}><View style={styles.signedAvatar}><Text style={styles.signedAvatarText}>{user.name.split(' ').map((part) => part[0]).join('')}</Text></View><View style={!wide && styles.topbarUserDetailsCompact}><Text numberOfLines={1} style={[styles.signedName, !wide && styles.signedNameCompact]}>{user.name}</Text><Text style={styles.signedRole}>{isSuper ? 'Super Admin' : 'Admin'}</Text></View></View>
-          <Pressable style={[styles.logoutButton, !wide && styles.logoutButtonCompact]} onPress={() => setUser(null)}><Text style={styles.logoutText}>Sign out</Text></Pressable>
-        </View>
-        {!wide && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.mobileNav}>{tabs.map((item) => <Pressable key={item} onPress={() => setTab(item)} onHoverIn={() => setHoveredTab(item)} onHoverOut={() => setHoveredTab(null)} style={[styles.mobileNavItem, Platform.OS === 'web' && !reduceMotion && styles.motionTransition, tab === item && styles.mobileNavActive, hoveredTab === item && Platform.OS === 'web' && !reduceMotion && styles.mobileNavHover]}><Text style={[styles.mobileNavText, tab === item && styles.mobileNavTextActive]}>{item}</Text></Pressable>)}</ScrollView>}
-        <ScrollView style={styles.contentScroll} contentContainerStyle={[styles.content, !wide && styles.contentCompact]}>
-          <View style={styles.pageHeading}><Text style={styles.pageKicker}>{isSuper ? 'SUPER ADMIN CONSOLE' : 'ADMIN WORKSPACE'}</Text><Text style={styles.pageTitle}>{tab}</Text></View>
-          {content}
-          <Text style={styles.footerText}>NORTHSTAR HRMS · {payrollMonth} · {isSuper ? 'ORGANISATION-WIDE ACCESS' : 'ADMIN ACCESS'}</Text>
-        </ScrollView>
-      </View>
-      <Modal visible={!!modal || !!feedback} transparent animationType={reduceMotion ? 'none' : 'fade'} onRequestClose={() => {
-        if (feedback) {
-          dismissFeedback();
-          return;
-        }
-        if (modal === 'employeeImportPreview') {
-          setEmployeeImportPreview(null);
-          employeeImportCommittedRef.current = false;
-        }
-        setModal(null);
-      }}>
-        {feedback
-          ? <InAppDialog dialog={feedback} busy={feedbackBusy} onDismiss={dismissFeedback} onAction={handleFeedbackAction} />
-          : <>
-        <View style={styles.modalBackdrop}><View style={styles.modalCard}>
-          <ScrollView keyboardShouldPersistTaps="handled">
-            <View style={styles.modalHead}><Text style={styles.modalTitle}>{modal === 'newAdmin' ? 'Create admin account' : modal === 'newEmployee' ? 'Add employee' : modal === 'team' ? 'Manage team assignment' : modal === 'replaceEmployee' ? 'Replace employee' : modal === 'adminAttendance' ? 'Edit admin attendance' : modal === 'adminAttendanceHistory' ? 'Monthly admin attendance' : modal === 'biometricSync' ? 'Biometric attendance sync' : modal === 'employeeImportPreview' ? 'Review employee import' : modal === 'attendance' ? 'Edit attendance and times' : modal === 'payroll' ? 'Edit employee payroll' : modal === 'adminSalary' ? 'Admin salary' : modal === 'loanEdit' ? (draft.loanId ? 'Edit loan details' : 'Record loan issued in person') : modal === 'employeeDetail' ? 'Employee details' : modal === 'adminPersonalDetail' ? 'Admin personal details' : modal === 'adminBankDetail' ? 'Admin bank details' : modal === 'employeeBankDetail' ? 'Employee bank details' : modal === 'editAdmin' ? 'Edit admin' : 'Edit employee information'}</Text><Pressable onPress={() => {
-              if (modal === 'employeeImportPreview') {
-                setEmployeeImportPreview(null);
-                employeeImportCommittedRef.current = false;
-              }
-              setModal(null);
-            }}><Text style={styles.closeText}>✕</Text></Pressable></View>
-            {modal === 'adminPersonalDetail' && <>
-              <View style={styles.detailBlock}>
-                <Text style={styles.detailLabel}>PERSONAL INFORMATION</Text>
-                <Text style={styles.detailValue}>{draft.name}</Text>
-                <Text style={styles.bodyText}>Date of birth: {draft.dob || '—'}</Text>
-                <Text style={styles.bodyText}>Gender: {draft.gender || '—'}</Text>
-                <Text style={styles.bodyText}>Contact number: {draft.phone || '—'}</Text>
-                <Text style={styles.bodyText}>Email address: {draft.email || '—'}</Text>
-                <Text style={styles.bodyText}>Residential address: {draft.residentialAddress || '—'}</Text>
-                <Text style={styles.bodyText}>Emergency contact details: {draft.emergencyContact || '—'}</Text>
-                <Text style={styles.bodyText}>Aadhaar number: {draft.aadhaarNumber || '—'}</Text>
-                <Text style={styles.bodyText}>PAN number: {draft.panNumber || '—'}</Text>
-              </View>
-            </>}
-            {(modal === 'adminBankDetail' || modal === 'employeeBankDetail') && <>
-              <View style={styles.detailBlock}>
-                <Text style={styles.detailLabel}>BANK INFORMATION</Text>
-                <Text style={styles.detailValue}>{draft.bankAccountHolder || draft.name}</Text>
-                <Text style={styles.bodyText}>Bank name: {draft.bankName || '—'}</Text>
-                <Text style={styles.bodyText}>Account number: {draft.bankAccountNumber || '—'}</Text>
-                <Text style={styles.bodyText}>IFSC code: {draft.bankIfscCode || '—'}</Text>
-                <Text style={styles.bodyText}>Branch name: {draft.bankBranchName || '—'}</Text>
-                <Text style={styles.bodyText}>Account type: {draft.bankAccountType || '—'}</Text>
-              </View>
-            </>}
-            {modal === 'adminAttendanceHistory' && selectedAdminHistory && renderAdminAttendanceHistory(selectedAdminHistory)}
-            {modal === 'biometricSync' && <>
-              <Text style={styles.bodyText}>Sync today’s punch records from the office biometric device API. Employee and admin records will be updated only for {attendanceDateLabel}.</Text>
-              <Field label="Biometric API URL" value={biometricEndpoint} onChangeText={setBiometricEndpoint} placeholder="http://office-device-ip/api/attendance" />
-              <Field label="Bearer token (optional)" value={biometricToken} onChangeText={setBiometricToken} secureTextEntry />
-              <Text style={styles.caption}>The API must return a JSON array or an object with a records, events, logs, data, or attendance array. Each record should include an employee/admin identifier and punch timestamp, direction, or check type.</Text>
-              <Button title="Sync now" onPress={syncBiometricAttendance} />
-            </>}
-            {modal === 'employeeImportPreview' && isSuper && employeeImportPreview && <>
-              <View style={styles.detailBlock}>
-                <Text style={styles.detailLabel}>WORKBOOK</Text>
-                <Text style={styles.detailValue}>{employeeImportPreview.fileName}</Text>
-                <Text style={styles.bodyText}>{employeeImportPreview.dataRowCount} source rows · {employeeImportPreview.employees.length} ready to import · {employeeImportPreview.issues.length} skipped</Text>
-              </View>
-              <Text style={styles.fieldLabel}>Detected columns</Text>
-              {employeeImportPreview.recognizedColumns.map((column) => <Text key={`${column.label}-${column.header}`} style={styles.bodyText}>{column.label} ← {column.header}</Text>)}
-              {employeeImportPreview.unrecognizedHeaders.length > 0 && <Text style={styles.caption}>Ignored columns: {employeeImportPreview.unrecognizedHeaders.join(', ')}</Text>}
-              {employeeImportPreview.employees.length > 0 && <View style={styles.detailBlock}>
-                <Text style={styles.detailLabel}>NEW EMPLOYEES</Text>
-                {employeeImportPreview.employees.slice(0, 8).map((employee) => <Text key={employee.id} style={styles.bodyText}>{employee.name} · {employee.email}</Text>)}
-                {employeeImportPreview.employees.length > 8 && <Text style={styles.caption}>And {employeeImportPreview.employees.length - 8} more.</Text>}
-              </View>}
-              {employeeImportPreview.issues.length > 0 && <View style={styles.notice}>
-                <Text style={styles.noticeTitle}>Rows to skip</Text>
-                {employeeImportPreview.issues.slice(0, 12).map((issue) => <Text key={`${issue.rowNumber}-${issue.reason}`} style={styles.noticeText}>Row {issue.rowNumber}: {issue.reason}</Text>)}
-                {employeeImportPreview.issues.length > 12 && <Text style={styles.noticeText}>And {employeeImportPreview.issues.length - 12} more skipped rows.</Text>}
-              </View>}
-              <Text style={styles.caption}>Only the listed new employees will be added. Existing employee and admin records will not be changed. Missing optional fields remain blank; missing salary amounts are 0.</Text>
-              <View style={styles.rowActions}>
-                <Button title={`Import ${employeeImportPreview.employees.length} employees`} small onPress={commitEmployeeImport} disabled={!employeeImportPreview.employees.length} />
-                <Button title="Cancel" variant="outline" small onPress={() => {
-                  setEmployeeImportPreview(null);
-                  employeeImportCommittedRef.current = false;
-                  setModal(null);
-                }} />
-              </View>
-            </>}
-            {modal === 'newEmployee' && <>
-              {renderPersonalInfoFields('Email address', null, isSuper)}
-              <Field label="Job title" value={draft.title || ''} onChangeText={(value) => setDraft({ ...draft, title: value })} />
-              <Field label="Department" value={draft.department || ''} onChangeText={(value) => setDraft({ ...draft, department: value })} />
-              <Field label="Shift" value={draft.shift || ''} onChangeText={(value) => setDraft({ ...draft, shift: value })} />
-              {renderBankInfoFields()}
-              <Text style={styles.caption}>New employees start with sample PF/ESI deductions based on the default salary. The Super Admin can edit them in Payroll.</Text>
-              <Text style={styles.caption}>New employees start unassigned. They can be assigned to an admin from the Admin accounts page.</Text>
-              <Button title="Add unassigned employee" onPress={saveNewEmployee} />
-            </>}
-            {modal === 'team' && <>
-              <Text style={styles.bodyText}>Select employees for {admins.find((admin) => admin.id === draft.id)?.name}. Employees can be assigned to multiple admins.</Text>
-              {employees.map((employee) => {
-                const otherAssignments = activeAdmins.filter((admin) => admin.id !== draft.id && admin.employeeIds.includes(employee.id));
-                const checked = (draft.employeeIds || []).includes(employee.id);
-                const inactive = accountStatus(employee) !== 'active';
-                return <Pressable key={employee.id} style={styles.checkRow} disabled={inactive} onPress={() => setDraft({ ...draft, employeeIds: checked ? draft.employeeIds.filter((item) => item !== employee.id) : [...(draft.employeeIds || []), employee.id] })}><Text style={[styles.checkBox, checked && styles.checkBoxOn]}>{checked ? '✓' : ''}</Text><Text style={[styles.checkLabel, inactive && styles.disabledText]}>{employee.name}{inactive ? ` · ${accountStatus(employee)}` : otherAssignments.length ? ` · also assigned to ${otherAssignments.map((admin) => admin.name).join(', ')}` : !checked ? ' · unassigned' : ''}</Text></Pressable>;
-              })}
-              <Text style={styles.caption}>Removing an employee here only removes this admin’s assignment. Access is limited to modules granted to each admin.</Text>
-              <Button title="Save team assignment" onPress={saveTeamAssignment} />
-            </>}
-            {modal === 'replaceEmployee' && <>
-              <Text style={styles.bodyText}>Replace one employee in {admins.find((admin) => admin.id === draft.id)?.name}'s assignment. Other admin assignments are not changed.</Text>
-              <Text style={styles.fieldLabel}>Employee to replace</Text>
-              {employees.filter((employee) => accountStatus(employee) === 'active' && admins.find((admin) => admin.id === draft.id)?.employeeIds.includes(employee.id)).map((employee) => <Pressable key={`out-${employee.id}`} style={styles.checkRow} onPress={() => setDraft({ ...draft, outgoingId: employee.id })}><Text style={[styles.checkBox, draft.outgoingId === employee.id && styles.checkBoxOn]}>{draft.outgoingId === employee.id ? '✓' : ''}</Text><Text style={styles.checkLabel}>{employee.name}</Text></Pressable>)}
-              <Text style={styles.fieldLabel}>Replacement employee</Text>
-              {employees.map((employee) => {
-                const otherAssignments = activeAdmins.filter((admin) => admin.id !== draft.id && admin.employeeIds.includes(employee.id));
-                if (accountStatus(employee) !== 'active') return null;
-                if (admins.find((admin) => admin.id === draft.id)?.employeeIds.includes(employee.id)) return null;
-                return <Pressable key={`in-${employee.id}`} style={styles.checkRow} onPress={() => setDraft({ ...draft, incomingId: employee.id })}><Text style={[styles.checkBox, draft.incomingId === employee.id && styles.checkBoxOn]}>{draft.incomingId === employee.id ? '✓' : ''}</Text><Text style={styles.checkLabel}>{employee.name}{otherAssignments.length ? ` · also assigned to ${otherAssignments.map((admin) => admin.name).join(', ')}` : ' · unassigned'}</Text></Pressable>;
-              })}
-              <Text style={styles.caption}>The incoming employee keeps any existing admin assignments; the outgoing employee keeps assignments to other admins.</Text>
-              <Button title="Replace employee" onPress={saveEmployeeReplacement} />
-            </>}
-            {modal === 'newAdmin' && <>
-              {renderPersonalInfoFields('Email address', <Field label="Password assigned by Super Admin *" value={draft.password || ''} onChangeText={(value) => setDraft({ ...draft, password: value })} secureTextEntry />)}
-              <Field label="Job title" value={draft.title || ''} onChangeText={(value) => setDraft({ ...draft, title: value })} />
-              <Field label="Monthly salary" value={String(draft.salary ?? '')} onChangeText={(value) => setDraft({ ...draft, salary: value })} keyboardType="numeric" />
-              {renderAdminPermissionFields()}
-              {renderBankInfoFields()}
-              <Text style={styles.caption}>Sample PF/ESI deductions are set from the salary. The Super Admin can edit them in Admin payroll.</Text>
-              <Text style={styles.fieldLabel}>Assign employees</Text>
-              {employees.map((employee) => {
-                const currentAssignments = activeAdmins.filter((admin) => admin.employeeIds.includes(employee.id));
-                const checked = (draft.employeeIds || []).includes(employee.id);
-                const inactive = accountStatus(employee) !== 'active';
-                return <Pressable key={employee.id} style={styles.checkRow} disabled={inactive} onPress={() => setDraft({ ...draft, employeeIds: checked ? draft.employeeIds.filter((item) => item !== employee.id) : [...(draft.employeeIds || []), employee.id] })}><Text style={[styles.checkBox, checked && styles.checkBoxOn]}>{checked ? '✓' : ''}</Text><Text style={[styles.checkLabel, inactive && styles.disabledText]}>{employee.name}{inactive ? ` · ${accountStatus(employee)}` : currentAssignments.length ? ` · also assigned to ${currentAssignments.map((admin) => admin.name).join(', ')}` : ''}</Text></Pressable>;
-              })}
-              <Text style={styles.caption}>Employees may be assigned to multiple admins. Each admin can access assigned employees only in modules granted by the Super Admin. Share temporary credentials directly; passwords are not displayed in the dashboard.</Text>
-              <Button title="Create admin and assign team" onPress={saveNewAdmin} />
-            </>}
-            {modal === 'editAdmin' && <>
-              {renderPersonalInfoFields('Email address', isSuper ? <Field label="Set / reset password" value={draft.newPassword || ''} onChangeText={(value) => setDraft({ ...draft, newPassword: value })} secureTextEntry /> : null)}
-              <Field label="Job title" value={draft.title || ''} onChangeText={(value) => setDraft({ ...draft, title: value })} />
-              {isSuper && renderAdminPermissionFields()}
-              {renderBankInfoFields()}
-              <Button title="Save changes" onPress={saveAdminProfile} />
-              {isSuper && <Text style={styles.caption}>Share the new sign-in email and password directly with this admin. Passwords in this prototype are not securely stored.</Text>}
-            </>}
-            {modal === 'adminAttendance' && <>
-              <Text style={styles.bodyText}>Manually manage today’s attendance and allocated shift for {draft.name}. Use 24-hour HH:MM times.</Text>
-              <Text style={styles.fieldLabel}>Attendance status</Text>
-              <View style={styles.choiceRow}>{['Present', 'Late', 'On leave', 'Absent'].map((status) => <Pressable key={status} onPress={() => setDraft({ ...draft, attendance: status, ...(status === 'On leave' || status === 'Absent' ? { punchIn: '—', punchOut: '—', breakIn: '—', breakOut: '—', lunchOut: '—', lunchIn: '—' } : {}) })} style={[styles.choice, draft.attendance === status && styles.choiceActive]}><Text style={[styles.choiceText, draft.attendance === status && styles.choiceTextActive]}>{status}</Text></Pressable>)}</View>
-              {(draft.attendance === 'Present' || draft.attendance === 'Late') && <>
-                <Field label="Allocated shift" value={draft.shift || ''} onChangeText={(value) => setDraft({ ...draft, shift: value })} placeholder="09:00 – 17:00" />
-                <Field label="Punch in · HH:MM" value={draft.punchIn || ''} onChangeText={(value) => setDraft({ ...draft, punchIn: value })} placeholder="09:00" />
-                <Field label="Punch out · HH:MM" value={draft.punchOut || ''} onChangeText={(value) => setDraft({ ...draft, punchOut: value })} placeholder="17:00" />
-                <Field label="Break in · HH:MM" value={draft.breakIn || ''} onChangeText={(value) => setDraft({ ...draft, breakIn: value })} placeholder="12:30" />
-                <Field label="Break out · HH:MM" value={draft.breakOut || ''} onChangeText={(value) => setDraft({ ...draft, breakOut: value })} placeholder="13:00" />
-                <Field label="Lunch break out · HH:MM" value={draft.lunchOut || ''} onChangeText={(value) => setDraft({ ...draft, lunchOut: value })} placeholder="13:10" />
-                <Field label="Lunch break in · HH:MM" value={draft.lunchIn || ''} onChangeText={(value) => setDraft({ ...draft, lunchIn: value })} placeholder="13:40" />
-              </>}
-              <Text style={styles.fieldLabel}>Leave record · Casual Leave excluded</Text>
-              <View style={styles.choiceRow}>{['None', 'Annual', 'Sick', 'Emergency', 'Casual'].map((type) => <Pressable key={type} onPress={() => setDraft({ ...draft, leaveType: type })} style={[styles.choice, (draft.leaveType || 'None') === type && styles.choiceActive]}><Text style={[styles.choiceText, (draft.leaveType || 'None') === type && styles.choiceTextActive]}>{type}</Text></Pressable>)}</View>
-              {(draft.leaveType || 'None') !== 'None' && <Field label="Leave days" value={draft.leaveDays || '0'} onChangeText={(value) => setDraft({ ...draft, leaveDays: value })} keyboardType="numeric" />}
-              <Field label="Extra leave days · Casual Leave excluded" value={String(draft.extraLeaves ?? '0')} onChangeText={(value) => setDraft({ ...draft, extraLeaves: value })} keyboardType="numeric" />
-              <Text style={styles.caption}>Extra leave days feed the admin salary deduction. Casual Leave is not included.</Text>
-              <Button title="Save admin attendance" onPress={saveAdminAttendance} />
-            </>}
-            {modal === 'editEmployee' && <>
-              {renderPersonalInfoFields('Email address', null, isSuper)}
-              <Field label="Job title" value={draft.title || ''} onChangeText={(value) => setDraft({ ...draft, title: value })} />
-              <Field label="Department" value={draft.department || ''} onChangeText={(value) => setDraft({ ...draft, department: value })} />
-              <Field label="Shift" value={draft.shift || ''} onChangeText={(value) => setDraft({ ...draft, shift: value })} />
-              {renderBankInfoFields()}
-              <Button title="Save employee information" onPress={saveEmployee} />
-            </>}
-            {modal === 'attendance' && <>
-              <Text style={styles.bodyText}>Manually record today’s attendance and punch, break, and lunch times for {draft.name}. Use 24-hour HH:MM, or leave a time blank.</Text>
-              <Text style={styles.fieldLabel}>Attendance status</Text>
-              <View style={styles.choiceRow}>{['Present', 'Late', 'On leave', 'Absent'].map((status) => <Pressable key={status} onPress={() => setDraft({ ...draft, attendance: status, ...(status === 'On leave' || status === 'Absent' ? { punchIn: '—', punchOut: '—', breakIn: '—', breakOut: '—', lunchOut: '—', lunchIn: '—' } : {}) })} style={[styles.choice, draft.attendance === status && styles.choiceActive]}><Text style={[styles.choiceText, draft.attendance === status && styles.choiceTextActive]}>{status}</Text></Pressable>)}</View>
-              {(draft.attendance === 'Present' || draft.attendance === 'Late') && <>
-                <Field label="Punch in · HH:MM" value={draft.punchIn || ''} onChangeText={(value) => setDraft({ ...draft, punchIn: value })} placeholder="09:00" />
-                <Field label="Punch out · HH:MM" value={draft.punchOut || ''} onChangeText={(value) => setDraft({ ...draft, punchOut: value })} placeholder="17:00" />
-                <Field label="Break in · HH:MM" value={draft.breakIn || ''} onChangeText={(value) => setDraft({ ...draft, breakIn: value })} placeholder="12:30" />
-                <Field label="Break out · HH:MM" value={draft.breakOut || ''} onChangeText={(value) => setDraft({ ...draft, breakOut: value })} placeholder="13:00" />
-                <Field label="Lunch out · HH:MM" value={draft.lunchOut || ''} onChangeText={(value) => setDraft({ ...draft, lunchOut: value })} placeholder="13:10" />
-                <Field label="Lunch in · HH:MM" value={draft.lunchIn || ''} onChangeText={(value) => setDraft({ ...draft, lunchIn: value })} placeholder="13:40" />
-              </>}
-              {draft.attendance === 'Present' && <Text style={styles.bodyText}>Record the employee’s available punch and break times.</Text>}
-              {draft.attendance === 'Late' && <Text style={styles.bodyText}>{lateByMinutes(draft.punchIn, draft.shift) === null ? `Enter a punch-in time to compare with the ${draft.shift} shift.` : `Late by ${lateByMinutes(draft.punchIn, draft.shift)} minutes from the scheduled shift start.`}</Text>}
-              <Text style={styles.fieldLabel}>Leave record</Text>
-              <View style={styles.choiceRow}>{['None', 'Annual', 'Sick', 'Emergency', 'Casual'].map((type) => <Pressable key={type} onPress={() => setDraft({ ...draft, leaveType: type })} style={[styles.choice, (draft.leaveType || 'None') === type && styles.choiceActive]}><Text style={[styles.choiceText, (draft.leaveType || 'None') === type && styles.choiceTextActive]}>{type}</Text></Pressable>)}</View>
-              {(draft.leaveType || 'None') !== 'None' && <Field label="Leave days" value={String(draft.leaveDays || '0')} onChangeText={(value) => setDraft({ ...draft, leaveDays: value })} keyboardType="numeric" />}
-              <Field label="Extra leave days" value={String(draft.extraLeaves || '0')} onChangeText={(value) => setDraft({ ...draft, extraLeaves: value })} keyboardType="numeric" />
-              <Text style={styles.caption}>{isSuper ? 'Super Admin attendance changes are saved to the employee history.' : 'Attendance edits are limited to your assigned employees.'} Casual Leave is excluded from counted leave totals.</Text>
-              {draft.attendance === 'On leave' && <View style={styles.notice}><Text style={styles.noticeTitle}>On leave</Text><Text style={styles.noticeText}>Punch and break times will be cleared. Recorded non-casual leave: {(draft.leaves || []).filter((leave) => leave.type !== 'Casual').map((leave) => `${leave.type} (${leave.days} day${leave.days === 1 ? '' : 's'})`).join(', ') || 'none'} · {countedLeaveDays(draft.leaves || [])} total days.</Text></View>}
-              {draft.attendance === 'Absent' && <View style={styles.notice}><Text style={styles.noticeTitle}>Absent</Text><Text style={styles.noticeText}>No punch or break times apply. Existing times will be cleared when you save.</Text></View>}
-              <Button title="Save attendance and times" onPress={saveAttendance} />
-            </>}
-            {modal === 'employeeDetail' && selectedEmployee && <>
-              <View style={styles.detailBlock}><Text style={styles.detailLabel}>EMPLOYEE</Text><Text style={styles.detailValue}>{selectedEmployee.name} · {selectedEmployee.title}</Text><Text style={styles.bodyText}>{selectedEmployee.email} · {selectedEmployee.phone}</Text><Text style={styles.bodyText}>{selectedEmployee.department} · Shift {selectedEmployee.shift}</Text>{isSuper && <><Text style={styles.bodyText}>DOB {selectedEmployee.dob || '—'} · Gender {selectedEmployee.gender || '—'}</Text><Text style={styles.bodyText}>Address: {selectedEmployee.residentialAddress || '—'}</Text><Text style={styles.bodyText}>Emergency: {selectedEmployee.emergencyContact || '—'}</Text><Text style={styles.bodyText}>Aadhaar: {selectedEmployee.aadhaarNumber || '—'} · PAN: {selectedEmployee.panNumber || '—'}</Text></>}</View>
-              {isSuper && <View style={styles.detailBlock}><Text style={styles.detailLabel}>BANK INFORMATION</Text><Text style={styles.detailValue}>{selectedEmployee.bankDetails?.accountHolderName || selectedEmployee.name} · {selectedEmployee.bankDetails?.bankName || '—'}</Text><Text style={styles.bodyText}>A/C {selectedEmployee.bankDetails?.accountNumber || '—'} ({selectedEmployee.bankDetails?.accountType || '—'})</Text><Text style={styles.bodyText}>IFSC {selectedEmployee.bankDetails?.ifscCode || '—'} · Branch {selectedEmployee.bankDetails?.branchName || '—'}</Text></View>}
-              <View style={styles.detailBlock}><Text style={styles.detailLabel}>ATTENDANCE · {attendanceDateLabel.toUpperCase()}</Text><Text style={styles.detailValue}>{selectedEmployee.attendance}</Text><Text style={styles.bodyText}>Punch in {selectedEmployee.punchIn} · Punch out {selectedEmployee.punchOut}</Text><Text style={styles.bodyText}>Break {selectedEmployee.breakIn} – {selectedEmployee.breakOut}</Text><Text style={styles.bodyText}>Lunch out {selectedEmployee.lunchOut || '—'} · Lunch in {selectedEmployee.lunchIn || '—'}{lunchBreakMinutes(selectedEmployee) !== null ? ` · ${lunchBreakMinutes(selectedEmployee)} min` : ''}</Text></View>
-              <View style={styles.detailBlock}><Text style={styles.detailLabel}>LEAVES · CL EXCLUDED</Text><Text style={styles.detailValue}>{countedLeaveDays(selectedEmployee.leaves)} days · {emergencyDays(selectedEmployee.leaves)} emergency</Text><Text style={styles.bodyText}>Casual leave is excluded from the total.</Text></View>
-              {renderAttendanceCalendar(selectedEmployee)}
-              {isSuper && <Button title="Edit personal information" variant="soft" onPress={() => showModal('editEmployee', { ...selectedEmployee })} />}
-              <Button title={isSuper ? 'Edit daily attendance' : 'Edit daily attendance, leave and extra leave'} variant="outline" onPress={() => showModal('attendance', { ...selectedEmployee, leaveType: 'None', leaveDays: '0', extraLeaves: String(employeeExtraLeaveDays(selectedEmployee)) })} />
-              <Text style={styles.caption}>{isSuper ? 'Attendance edits are recorded in the employee history.' : 'Your edits are visible to the Super Admin for oversight.'}</Text>
-            </>}
-            {modal === 'loanEdit' && isSuper && <>
-              {!draft.loanId ? <>
-                <Text style={styles.bodyText}>Record a loan requested in person. Employees and admins do not submit online requests.</Text>
-                <Text style={styles.fieldLabel}>Loan recipient type</Text>
-                <View style={styles.choiceRow}>{[
-                  { value: 'employee', label: 'Employee' },
-                  { value: 'admin', label: 'Admin' },
-                ].map((option) => <Pressable key={option.value} onPress={() => setDraft({ ...draft, personType: option.value, personId: '' })} style={[styles.choice, draft.personType === option.value && styles.choiceActive]}>
-                  <Text style={[styles.choiceText, draft.personType === option.value && styles.choiceTextActive]}>{option.label}</Text>
-                </Pressable>)}</View>
-                <Text style={styles.fieldLabel}>Select recipient</Text>
-                {(draft.personType === 'admin' ? activeAdmins : activeEmployees).map((person) => {
-                  const selected = draft.personId === person.id;
-                  const hasActiveLoan = loanBalance(person) > 0;
-                  return <Pressable key={person.id} disabled={hasActiveLoan} style={styles.checkRow} onPress={() => setDraft({ ...draft, personId: person.id })}>
-                    <Text style={[styles.checkBox, selected && styles.checkBoxOn, hasActiveLoan && styles.disabledText]}>{selected ? '✓' : ''}</Text>
-                    <Text style={[styles.checkLabel, hasActiveLoan && styles.disabledText]}>{person.name}{hasActiveLoan ? ' · active loan' : ''}</Text>
-                  </Pressable>;
-                })}
-                {!(draft.personType === 'admin' ? activeAdmins : activeEmployees).length && <Empty text={`No active ${draft.personType === 'admin' ? 'admins' : 'employees'} are available.`} />}
-              </> : <View style={styles.notice}>
-                <Text style={styles.noticeTitle}>{loanEditPerson?.name || 'Loan recipient'} · {draft.personType === 'employee' ? 'Employee' : 'Admin'}</Text>
-                <Text style={styles.noticeText}>Update the existing loan record. Payroll repayment history is retained.</Text>
-              </View>}
-              <Field label="Loan amount (INR)" value={draft.loanAmount || ''} onChangeText={(value) => setDraft({ ...draft, loanAmount: value })} keyboardType="numeric" />
-              <Field label="Loan issue date" value={draft.loanIssueDate || ''} onChangeText={(value) => setDraft({ ...draft, loanIssueDate: value })} inputType="date" />
-              <Field label="Repayment duration (months)" value={draft.repaymentMonths || ''} onChangeText={(value) => setDraft({ ...draft, repaymentMonths: value })} keyboardType="numeric" />
-              <Field label="Monthly repayment amount (INR)" value={draft.monthlyRepayment || ''} onChangeText={(value) => setDraft({ ...draft, monthlyRepayment: value })} keyboardType="numeric" />
-              <Field label="Reason / remarks" value={draft.loanReason || ''} onChangeText={(value) => setDraft({ ...draft, loanReason: value })} multiline />
-              {Number(draft.loanAmount) > 0 && Number(draft.monthlyRepayment) > 0 && Number(draft.repaymentMonths) > 0 && <Text style={styles.caption}>Scheduled installments: {Math.ceil(Number(draft.loanAmount) / Number(draft.monthlyRepayment))}; final installment is capped at the remaining balance.</Text>}
-              <View style={styles.rowActions}>
-                <Button title={draft.loanId ? 'Save loan changes' : 'Record loan'} small onPress={saveLoanRecord} />
-                <Button title="Cancel" variant="outline" small onPress={() => setModal(null)} />
-              </View>
-            </>}
-            {modal === 'payroll' && <>
-              <Text style={styles.bodyText}>For {draft.name}. Amounts are monthly INR values.</Text>
-              {!isSuper && <View style={styles.notice}><Text style={styles.noticeTitle}>Super Admin review required</Text><Text style={styles.noticeText}>Your changes are submitted for approval. Payroll records and payment status remain unchanged until approved.</Text></View>}
-              <Field label="Base salary" value={String(draft.base ?? '')} onChangeText={(value) => setDraft({ ...draft, base: value, extraLeaveDeduction: String(calculateExtraLeaveDeduction(value, draft.extraLeaves)) })} keyboardType="numeric" />
-              <Field label="Overtime earnings" value={String(draft.overtime ?? '')} onChangeText={(value) => setDraft({ ...draft, overtime: value })} keyboardType="numeric" editable={false} />
-              <Field label="ESI deduction" value={String(draft.esi ?? '')} onChangeText={(value) => setDraft({ ...draft, esi: value })} keyboardType="numeric" />
-              <Field label="PF deduction" value={String(draft.pf ?? '')} onChangeText={(value) => setDraft({ ...draft, pf: value })} keyboardType="numeric" />
-              <Field label="Extra leave days" value={String(draft.extraLeaves ?? '0')} onChangeText={(value) => setDraft({ ...draft, extraLeaves: value, extraLeaveDeduction: String(calculateExtraLeaveDeduction(draft.base, value)) })} keyboardType="numeric" />
-              <Field label="Extra leave deduction" value={Number(draft.extraLeaves) > 0 ? String(draft.extraLeaveDeduction ?? '0') : '0'} onChangeText={(value) => setDraft({ ...draft, extraLeaveDeduction: Number(draft.extraLeaves) > 0 ? value : '0' })} keyboardType="numeric" />
-              <Text style={styles.caption}>The default per-day deduction is base salary ÷ 30. The total updates with base salary or extra leave days; you can also edit the total deduction directly.</Text>
-              {(isSuper || hasLoanAccess) && (loanBalance(draft) > 0 ? <View style={styles.loanSummary}>
-                <Text style={styles.fieldLabel}>Employee loan</Text>
-                <Text style={styles.bodyText}>Original loan: {money(draft.loanPrincipal)} · Remaining balance: {money(loanBalance(draft))}</Text>
-                <Text style={styles.bodyText}>Monthly repayment: {money(draft.loanMonthlyRepayment || payrollDraftLoanDeduction(draft, payrollMonth))} · starts {draft.loanStartMonth || payrollMonth} · {loanMonthsRemaining(draft)} months remaining</Text>
-                <Text style={styles.bodyText}>This month’s salary deduction: {money(payrollDraftLoanDeduction(draft, payrollMonth))}</Text>
-              </View> : <Text style={styles.caption}>No active loan is recorded. The Super Admin manages loans in Loan management.</Text>)}
-              {isSuper && <>
-                <Text style={styles.fieldLabel}>Payment status</Text>
-                <View style={styles.choiceRow}>{['Pending', 'Paid'].map((status) => <Pressable key={status} onPress={() => setDraft({ ...draft, paid: status === 'Paid' })} style={[styles.choice, (!!draft.paid) === (status === 'Paid') && styles.choiceActive]}><Text style={[styles.choiceText, (!!draft.paid) === (status === 'Paid') && styles.choiceTextActive]}>{status}</Text></Pressable>)}</View>
-                <PaymentMethodFields
-                  method={draft.paymentMethod || ''}
-                  details={draft.paymentDetails || {}}
-                  amount={payrollDraftNetSalary(draft, payrollMonth)}
-                  bankDetails={employees.find((employee) => employee.id === draft.id)?.bankDetails}
-                  onBankDetailsUpdate={(bankDetails) => savePayrollBankDetails('employee', draft.id, bankDetails)}
-                  onMethodChange={(paymentMethod) => setDraft({ ...draft, paymentMethod, paymentDetails: { ...(draft.paymentDetails || {}), paymentDate: draft.paymentDetails?.paymentDate || currentDate() } })}
-                  onDetailsChange={(paymentDetails) => setDraft({ ...draft, paymentDetails })}
-                />
-              </>}
-              <Text style={styles.calculatedNet}>Calculated net salary: {money(payrollDraftNetSalary(draft, payrollMonth))}</Text>
-              <View style={styles.rowActions}>
-                <Button title="Save" small onPress={() => savePayroll()} />
-                <Button title="Cancel" variant="outline" small onPress={() => setModal(null)} />
-              </View>
-            </>}
-            {modal === 'adminSalary' && <>
-              <Text style={styles.bodyText}>Set the admin payroll and update payment status for {payrollMonth}.</Text>
-              <Field label="Monthly salary" value={String(draft.salaryText || '')} onChangeText={(value) => setDraft({ ...draft, salaryText: value })} keyboardType="numeric" />
-              <Field label="Overtime earnings (calculated automatically)" value={money(overtimeBonus(draft))} editable={false} />
-              <Field label="ESI deduction" value={String(draft.esiText ?? '0')} onChangeText={(value) => setDraft({ ...draft, esiText: value })} keyboardType="numeric" />
-              <Field label="PF deduction" value={String(draft.pfText ?? '0')} onChangeText={(value) => setDraft({ ...draft, pfText: value })} keyboardType="numeric" />
-              <Field label="Extra leave days (from admin attendance; Casual Leave excluded)" value={String(draft.extraLeaveText ?? '0')} editable={false} />
-              <Field label="Extra leave deduction" value={Number(draft.extraLeaveText) > 0 ? String(calculateExtraLeaveDeduction(draft.salaryText, draft.extraLeaveText)) : '0'} editable={false} />
-              {loanBalance(draft) > 0 ? <View style={styles.loanSummary}>
-                <Text style={styles.fieldLabel}>Admin loan</Text>
-                <Text style={styles.bodyText}>Original loan: {money(draft.loanPrincipal)} · Remaining balance: {money(loanBalance(draft))}</Text>
-                <Text style={styles.bodyText}>Monthly repayment: {money(draft.loanMonthlyRepayment || payrollDraftLoanDeduction(draft, payrollMonth))} · starts {draft.loanStartMonth || payrollMonth} · {loanMonthsRemaining(draft)} months remaining</Text>
-                <Text style={styles.bodyText}>This month’s salary deduction: {money(payrollDraftLoanDeduction(draft, payrollMonth))}</Text>
-              </View> : <Text style={styles.caption}>No active loan is recorded. The Super Admin manages loans in Loan management.</Text>}
-              <Text style={styles.fieldLabel}>Payment status</Text><View style={styles.choiceRow}>{['Pending', 'Paid'].map((status) => <Pressable key={status} onPress={() => setDraft({ ...draft, paid: status === 'Paid' })} style={[styles.choice, (!!draft.paid) === (status === 'Paid') && styles.choiceActive]}><Text style={[styles.choiceText, (!!draft.paid) === (status === 'Paid') && styles.choiceTextActive]}>{status}</Text></Pressable>)}</View>
-              <PaymentMethodFields
-                method={draft.paymentMethod || ''}
-                details={draft.paymentDetails || {}}
-                amount={payrollDraftAdminNetSalary(draft, payrollMonth)}
-                bankDetails={admins.find((admin) => admin.id === draft.id)?.bankDetails}
-                onBankDetailsUpdate={(bankDetails) => savePayrollBankDetails('admin', draft.id, bankDetails)}
-                onMethodChange={(paymentMethod) => setDraft({ ...draft, paymentMethod, paymentDetails: { ...(draft.paymentDetails || {}), paymentDate: draft.paymentDetails?.paymentDate || currentDate() } })}
-                onDetailsChange={(paymentDetails) => setDraft({ ...draft, paymentDetails })}
-              />
-              <View style={styles.rowActions}>
-                <Button title="Save" small onPress={() => saveAdminSalary()} />
-                <Button title="Cancel" variant="outline" small onPress={() => setModal(null)} />
-              </View>
-            </>}
+      <View style={styles.app}>
+        <StatusBar barStyle="dark-content" />
+        {wide && <View style={styles.sidebar}>
+          <View style={styles.brandRow}><View style={styles.sidebarBrandMark}><Text style={styles.sidebarBrandMarkText}>H</Text></View><View><Text style={styles.sidebarBrandName}>HRMS</Text><Text style={styles.sidebarBrandSub}>PEOPLE OPERATIONS</Text></View></View>
+          <Text style={styles.navLabel}>WORKSPACE</Text>
+          {tabs.map((item) => <Pressable
+            key={item}
+            onPress={() => { setTab(item); setFilter(''); }}
+            onHoverIn={() => setHoveredTab(item)}
+            onHoverOut={() => setHoveredTab(null)}
+            style={[
+              styles.navItem,
+              Platform.OS === 'web' && !reduceMotion && styles.motionTransition,
+              tab === item && styles.navItemActive,
+              hoveredTab === item && Platform.OS === 'web' && !reduceMotion && styles.navItemHover,
+            ]}
+          ><Text style={[styles.navIcon, tab === item && styles.navIconActive]}>{({ Dashboard: '◫', Overview: '◫', Admins: '♙', 'Admin payroll': '$', Employees: '♧', 'My team': '♧', 'Attendance Management': '♧', 'Team payroll': '$', 'Payroll Management': '$', Payroll: '$', Loans: '↗', 'Loan Management': '↗', 'Holiday Management': '▦', 'Holiday calendar': '▦' })[item]}</Text><Text style={[styles.navText, tab === item && styles.navTextActive]}>{item}</Text></Pressable>)}
+          <View style={styles.sidebarFoot}><View style={styles.signedAvatar}><Text style={styles.signedAvatarText}>{user.name.split(' ').map((part) => part[0]).join('')}</Text></View><View style={{ flex: 1 }}><Text style={[styles.signedName, styles.sidebarSignedName]}>{user.name}</Text><Text style={styles.signedRole}>{isSuper ? 'Super Admin' : 'Admin'}</Text></View><Pressable onPress={() => setUser(null)}><Text style={styles.signOut}>↗</Text></Pressable></View>
+        </View>}
+        <View style={styles.main}>
+          <View style={[styles.topbar, !wide && styles.topbarCompact]}>
+            {!wide && <View style={styles.brandRow}><Text style={styles.brandName}>HRMS</Text></View>}
+            <View style={{ flex: 1 }} />
+            <Text style={[styles.topbarDate, !wide && styles.topbarCompactDate]}>{liveDateLabel}</Text>
+            <View style={styles.topbarDivider} />
+            <View style={[styles.userChip, !wide && styles.userChipCompact]}><View style={styles.signedAvatar}><Text style={styles.signedAvatarText}>{user.name.split(' ').map((part) => part[0]).join('')}</Text></View><View style={!wide && styles.topbarUserDetailsCompact}><Text numberOfLines={1} style={[styles.signedName, !wide && styles.signedNameCompact]}>{user.name}</Text><Text style={styles.signedRole}>{isSuper ? 'Super Admin' : 'Admin'}</Text></View></View>
+            <Pressable style={[styles.logoutButton, !wide && styles.logoutButtonCompact]} onPress={() => setUser(null)}><Text style={styles.logoutText}>Sign out</Text></Pressable>
+          </View>
+          {!wide && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.mobileNav}>{tabs.map((item) => <Pressable key={item} onPress={() => setTab(item)} onHoverIn={() => setHoveredTab(item)} onHoverOut={() => setHoveredTab(null)} style={[styles.mobileNavItem, Platform.OS === 'web' && !reduceMotion && styles.motionTransition, tab === item && styles.mobileNavActive, hoveredTab === item && Platform.OS === 'web' && !reduceMotion && styles.mobileNavHover]}><Text style={[styles.mobileNavText, tab === item && styles.mobileNavTextActive]}>{item}</Text></Pressable>)}</ScrollView>}
+          <ScrollView ref={contentScrollRef} style={styles.contentScroll} contentContainerStyle={[styles.content, !wide && styles.contentCompact]}>
+            <View style={styles.pageHeading}><Text style={styles.pageKicker}>{isSuper ? 'SUPER ADMIN CONSOLE' : 'ADMIN WORKSPACE'}</Text><Text style={styles.pageTitle}>{tab}</Text></View>
+            {content}
           </ScrollView>
-        </View></View>
-          </>}
-      </Modal>
-    </View>
+        </View>
+        <Modal visible={!!modal || !!feedback} transparent animationType={reduceMotion ? 'none' : 'fade'} onRequestClose={() => {
+          if (feedback) {
+            dismissFeedback();
+            return;
+          }
+          if (modal === 'employeeImportPreview') {
+            setEmployeeImportPreview(null);
+            employeeImportCommittedRef.current = false;
+          }
+          setModal(null);
+        }}>
+          {feedback
+            ? <InAppDialog dialog={feedback} busy={feedbackBusy} onDismiss={dismissFeedback} onAction={handleFeedbackAction} />
+            : <>
+              <View style={styles.modalBackdrop}><View style={styles.modalCard}>
+                <ScrollView keyboardShouldPersistTaps="handled">
+                  <View style={styles.modalHead}><Text style={styles.modalTitle}>{modal === 'newAdmin' ? 'Create admin account' : modal === 'newEmployee' ? 'Add employee' : modal === 'team' ? 'Manage team assignment' : modal === 'replaceEmployee' ? 'Replace employee' : modal === 'adminAttendance' ? 'Edit admin attendance' : modal === 'adminAttendanceHistory' ? 'Monthly admin attendance' : modal === 'biometricSync' ? 'Biometric attendance sync' : modal === 'employeeImportPreview' ? 'Review employee import' : modal === 'attendance' ? 'Edit attendance and times' : modal === 'payroll' ? 'Edit employee payroll' : modal === 'adminSalary' ? 'Admin salary' : modal === 'loanEdit' ? (draft.loanId ? 'Edit loan details' : 'Record loan issued in person') : modal === 'employeeDetail' ? 'Employee details' : modal === 'adminPersonalDetail' ? 'Admin personal details' : modal === 'adminBankDetail' ? 'Admin bank details' : modal === 'employeeBankDetail' ? 'Employee bank details' : modal === 'editAdmin' ? 'Edit admin' : 'Edit employee information'}</Text><Pressable onPress={() => {
+                    if (modal === 'employeeImportPreview') {
+                      setEmployeeImportPreview(null);
+                      employeeImportCommittedRef.current = false;
+                    }
+                    setModal(null);
+                  }}><Text style={styles.closeText}>✕</Text></Pressable></View>
+                  {modal === 'adminPersonalDetail' && <>
+                    <View style={styles.detailBlock}>
+                      <Text style={styles.detailLabel}>PERSONAL INFORMATION</Text>
+                      <Text style={styles.detailValue}>{draft.name}</Text>
+                      <Text style={styles.bodyText}>Date of birth: {draft.dob || '—'}</Text>
+                      <Text style={styles.bodyText}>Gender: {draft.gender || '—'}</Text>
+                      <Text style={styles.bodyText}>Contact number: {draft.phone || '—'}</Text>
+                      <Text style={styles.bodyText}>Email address: {draft.email || '—'}</Text>
+                      <Text style={styles.bodyText}>Residential address: {draft.residentialAddress || '—'}</Text>
+                      <Text style={styles.bodyText}>PIN code: {draft.pinCode || '—'}</Text>
+                      <Text style={styles.bodyText}>Emergency contact: {draft.emergencyContact || '—'}</Text>
+                      <Text style={styles.bodyText}>Aadhaar number: {draft.aadhaarNumber || '—'}</Text>
+                      <Text style={styles.bodyText}>PAN number: {draft.panNumber || '—'}</Text>
+                    </View>
+                  </>}
+                  {(modal === 'adminBankDetail' || modal === 'employeeBankDetail') && <>
+                    <View style={styles.detailBlock}>
+                      <Text style={styles.detailLabel}>BANK INFORMATION</Text>
+                      <Text style={styles.detailValue}>{draft.bankAccountHolder || draft.name}</Text>
+                      <Text style={styles.bodyText}>Bank name: {draft.bankName || '—'}</Text>
+                      <Text style={styles.bodyText}>Account number: {draft.bankAccountNumber || '—'}</Text>
+                      <Text style={styles.bodyText}>IFSC code: {draft.bankIfscCode || '—'}</Text>
+                      <Text style={styles.bodyText}>Branch name: {draft.bankBranchName || '—'}</Text>
+                      <Text style={styles.bodyText}>Account type: {draft.bankAccountType || '—'}</Text>
+                    </View>
+                  </>}
+                  {modal === 'adminAttendanceHistory' && selectedAdminHistory && renderAdminAttendanceHistory(selectedAdminHistory)}
+                  {modal === 'biometricSync' && <>
+                    <Field label="Biometric API URL" value={biometricEndpoint} onChangeText={setBiometricEndpoint} placeholder="http://office-device-ip/api/attendance" />
+                    <Field label="Bearer token (optional)" value={biometricToken} onChangeText={setBiometricToken} secureTextEntry />
+                    <Button title="Sync now" onPress={syncBiometricAttendance} />
+                  </>}
+                  {modal === 'employeeImportPreview' && isSuper && employeeImportPreview && <>
+                    <View style={styles.detailBlock}>
+                      <Text style={styles.detailLabel}>WORKBOOK</Text>
+                      <Text style={styles.detailValue}>{employeeImportPreview.fileName}</Text>
+                      <Text style={styles.bodyText}>{employeeImportPreview.dataRowCount} source rows · {employeeImportPreview.employees.length} ready to import · {employeeImportPreview.issues.length} skipped</Text>
+                    </View>
+                    <Text style={styles.fieldLabel}>Detected columns</Text>
+                    {employeeImportPreview.recognizedColumns.map((column) => <Text key={`${column.label}-${column.header}`} style={styles.bodyText}>{column.label} ← {column.header}</Text>)}
+                    {employeeImportPreview.unrecognizedHeaders.length > 0 && <Text style={styles.caption}>Ignored columns: {employeeImportPreview.unrecognizedHeaders.join(', ')}</Text>}
+                    {employeeImportPreview.employees.length > 0 && <View style={styles.detailBlock}>
+                      <Text style={styles.detailLabel}>NEW EMPLOYEES</Text>
+                      {employeeImportPreview.employees.slice(0, 8).map((employee) => <Text key={employee.id} style={styles.bodyText}>{employee.name} · {employee.email}</Text>)}
+                      {employeeImportPreview.employees.length > 8 && <Text style={styles.caption}>And {employeeImportPreview.employees.length - 8} more.</Text>}
+                    </View>}
+                    {employeeImportPreview.issues.length > 0 && <View style={styles.notice}>
+                      <Text style={styles.noticeTitle}>Rows to skip</Text>
+                      {employeeImportPreview.issues.slice(0, 12).map((issue) => <Text key={`${issue.rowNumber}-${issue.reason}`} style={styles.noticeText}>Row {issue.rowNumber}: {issue.reason}</Text>)}
+                      {employeeImportPreview.issues.length > 12 && <Text style={styles.noticeText}>And {employeeImportPreview.issues.length - 12} more skipped rows.</Text>}
+                    </View>}
+                    <Text style={styles.caption}>Only the listed new employees will be added. Existing employee and admin records will not be changed. Missing optional fields remain blank; missing salary amounts are 0.</Text>
+                    <View style={styles.rowActions}>
+                      <Button title={`Import ${employeeImportPreview.employees.length} employees`} small onPress={commitEmployeeImport} disabled={!employeeImportPreview.employees.length} />
+                      <Button title="Cancel" variant="outline" small onPress={() => {
+                        setEmployeeImportPreview(null);
+                        employeeImportCommittedRef.current = false;
+                        setModal(null);
+                      }} />
+                    </View>
+                  </>}
+                  {modal === 'newEmployee' && <>
+                    <Field label="Employee ID (auto-generated)" value={formatEmployeeCode(Math.max(nextEmployeeSeq, ...employees.map((item) => employeeCodeNumber(item.employeeCode) + 1)))} editable={false} />
+                    {renderPersonalInfoFields('Email address', null, isSuper)}
+                    <Field label="Job title" value={draft.title || ''} onChangeText={(value) => setDraft({ ...draft, title: value })} />
+                    <Field label="Department" value={draft.department || ''} onChangeText={(value) => setDraft({ ...draft, department: value })} />
+                    <Field label="Shift" value={draft.shift || ''} onChangeText={(value) => setDraft({ ...draft, shift: value })} />
+                    {renderBankInfoFields()}
+                    <Button title="Add unassigned employee" onPress={saveNewEmployee} />
+                  </>}
+                  {modal === 'team' && <>
+                    <Text style={styles.bodyText}>Select employees for {admins.find((admin) => admin.id === draft.id)?.name}. Employees can be assigned to multiple admins.</Text>
+                    {employees.map((employee) => {
+                      const otherAssignments = activeAdmins.filter((admin) => admin.id !== draft.id && admin.employeeIds.includes(employee.id));
+                      const checked = (draft.employeeIds || []).includes(employee.id);
+                      const inactive = accountStatus(employee) !== 'active';
+                      return <Pressable key={employee.id} style={styles.checkRow} disabled={inactive} onPress={() => setDraft({ ...draft, employeeIds: checked ? draft.employeeIds.filter((item) => item !== employee.id) : [...(draft.employeeIds || []), employee.id] })}><Text style={[styles.checkBox, checked && styles.checkBoxOn]}>{checked ? '✓' : ''}</Text><Text style={[styles.checkLabel, inactive && styles.disabledText]}>{employee.name}{inactive ? ` · ${accountStatus(employee)}` : otherAssignments.length ? ` · also assigned to ${otherAssignments.map((admin) => admin.name).join(', ')}` : !checked ? ' · unassigned' : ''}</Text></Pressable>;
+                    })}
+                    <Text style={styles.caption}>Removing an employee here only removes this admin’s assignment. Access is limited to modules granted to each admin.</Text>
+                    <Button title="Save team assignment" onPress={saveTeamAssignment} />
+                  </>}
+                  {modal === 'replaceEmployee' && <>
+                    <Text style={styles.bodyText}>Replace one employee in {admins.find((admin) => admin.id === draft.id)?.name}'s assignment. Other admin assignments are not changed.</Text>
+                    <Text style={styles.fieldLabel}>Employee to replace</Text>
+                    {employees.filter((employee) => accountStatus(employee) === 'active' && admins.find((admin) => admin.id === draft.id)?.employeeIds.includes(employee.id)).map((employee) => <Pressable key={`out-${employee.id}`} style={styles.checkRow} onPress={() => setDraft({ ...draft, outgoingId: employee.id })}><Text style={[styles.checkBox, draft.outgoingId === employee.id && styles.checkBoxOn]}>{draft.outgoingId === employee.id ? '✓' : ''}</Text><Text style={styles.checkLabel}>{employee.name}</Text></Pressable>)}
+                    <Text style={styles.fieldLabel}>Replacement employee</Text>
+                    {employees.map((employee) => {
+                      const otherAssignments = activeAdmins.filter((admin) => admin.id !== draft.id && admin.employeeIds.includes(employee.id));
+                      if (accountStatus(employee) !== 'active') return null;
+                      if (admins.find((admin) => admin.id === draft.id)?.employeeIds.includes(employee.id)) return null;
+                      return <Pressable key={`in-${employee.id}`} style={styles.checkRow} onPress={() => setDraft({ ...draft, incomingId: employee.id })}><Text style={[styles.checkBox, draft.incomingId === employee.id && styles.checkBoxOn]}>{draft.incomingId === employee.id ? '✓' : ''}</Text><Text style={styles.checkLabel}>{employee.name}{otherAssignments.length ? ` · also assigned to ${otherAssignments.map((admin) => admin.name).join(', ')}` : ' · unassigned'}</Text></Pressable>;
+                    })}
+                    <Text style={styles.caption}>The incoming employee keeps any existing admin assignments; the outgoing employee keeps assignments to other admins.</Text>
+                    <Button title="Replace employee" onPress={saveEmployeeReplacement} />
+                  </>}
+                  {modal === 'newAdmin' && <>
+                    {renderPersonalInfoFields('Email address', <Field label="Password assigned by Super Admin *" value={draft.password || ''} onChangeText={(value) => setDraft({ ...draft, password: value })} secureTextEntry />)}
+                    <Field label="Job title" value={draft.title || ''} onChangeText={(value) => setDraft({ ...draft, title: value })} />
+                    <Field label="Monthly salary" value={String(draft.salary ?? '')} onChangeText={(value) => setDraft({ ...draft, salary: value })} keyboardType="numeric" />
+                    {renderAdminPermissionFields()}
+                    {renderBankInfoFields()}
+                    <Button title="Create admin account" onPress={saveNewAdmin} />
+                  </>}
+                  {modal === 'editAdmin' && <>
+                    {renderPersonalInfoFields('Email address', isSuper ? <Field label="Set / reset password" value={draft.newPassword || ''} onChangeText={(value) => setDraft({ ...draft, newPassword: value })} secureTextEntry /> : null)}
+                    <Field label="Job title" value={draft.title || ''} onChangeText={(value) => setDraft({ ...draft, title: value })} />
+                    {isSuper && renderAdminPermissionFields()}
+                    {renderBankInfoFields()}
+                    <Button title="Save changes" onPress={saveAdminProfile} />
+                  </>}
+                  {modal === 'adminAttendance' && <>
+                    <Text style={styles.bodyText}>Manually manage today’s attendance and allocated shift for {draft.name}. Use 24-hour HH:MM times.</Text>
+                    <Text style={styles.fieldLabel}>Attendance status</Text>
+                    <View style={styles.choiceRow}>{['Present', 'Late', 'On leave', 'Absent'].map((status) => <Pressable key={status} onPress={() => setDraft({ ...draft, attendance: status, ...(status === 'On leave' || status === 'Absent' ? { punchIn: '—', punchOut: '—', breakIn: '—', breakOut: '—', lunchOut: '—', lunchIn: '—' } : {}) })} style={[styles.choice, draft.attendance === status && styles.choiceActive]}><Text style={[styles.choiceText, draft.attendance === status && styles.choiceTextActive]}>{status}</Text></Pressable>)}</View>
+                    {(draft.attendance === 'Present' || draft.attendance === 'Late') && <>
+                      <Field label="Allocated shift" value={draft.shift || ''} onChangeText={(value) => setDraft({ ...draft, shift: value })} placeholder="09:00 – 17:00" />
+                      <Field label="Punch in · HH:MM" value={draft.punchIn || ''} onChangeText={(value) => setDraft({ ...draft, punchIn: value })} placeholder="09:00" />
+                      <Field label="Punch out · HH:MM" value={draft.punchOut || ''} onChangeText={(value) => setDraft({ ...draft, punchOut: value })} placeholder="17:00" />
+                      <Field label="Break in · HH:MM" value={draft.breakIn || ''} onChangeText={(value) => setDraft({ ...draft, breakIn: value })} placeholder="12:30" />
+                      <Field label="Break out · HH:MM" value={draft.breakOut || ''} onChangeText={(value) => setDraft({ ...draft, breakOut: value })} placeholder="13:00" />
+                      <Field label="Lunch break out · HH:MM" value={draft.lunchOut || ''} onChangeText={(value) => setDraft({ ...draft, lunchOut: value })} placeholder="13:10" />
+                      <Field label="Lunch break in · HH:MM" value={draft.lunchIn || ''} onChangeText={(value) => setDraft({ ...draft, lunchIn: value })} placeholder="13:40" />
+                    </>}
+                    <Text style={styles.fieldLabel}>Leave record · Casual Leave excluded</Text>
+                    <View style={styles.choiceRow}>{['None', 'Annual', 'Sick', 'Emergency', 'Casual'].map((type) => <Pressable key={type} onPress={() => setDraft({ ...draft, leaveType: type })} style={[styles.choice, (draft.leaveType || 'None') === type && styles.choiceActive]}><Text style={[styles.choiceText, (draft.leaveType || 'None') === type && styles.choiceTextActive]}>{type}</Text></Pressable>)}</View>
+                    {(draft.leaveType || 'None') !== 'None' && <Field label="Leave days" value={draft.leaveDays || '0'} onChangeText={(value) => setDraft({ ...draft, leaveDays: value })} keyboardType="numeric" />}
+                    <Field label="Extra leave days · Casual Leave excluded" value={String(draft.extraLeaves ?? '0')} onChangeText={(value) => setDraft({ ...draft, extraLeaves: value })} keyboardType="numeric" />
+                    <Text style={styles.caption}>Extra leave days feed the admin salary deduction. Casual Leave is not included.</Text>
+                    <Button title="Save admin attendance" onPress={saveAdminAttendance} />
+                  </>}
+                  {modal === 'editEmployee' && <>
+                    <Field label="Employee ID" value={displayEmployeeId(draft)} editable={false} />
+                    {renderPersonalInfoFields('Email address', null, isSuper)}
+                    <Field label="Job title" value={draft.title || ''} onChangeText={(value) => setDraft({ ...draft, title: value })} />
+                    <Field label="Department" value={draft.department || ''} onChangeText={(value) => setDraft({ ...draft, department: value })} />
+                    <Field label="Shift" value={draft.shift || ''} onChangeText={(value) => setDraft({ ...draft, shift: value })} />
+                    {renderBankInfoFields()}
+                    <Button title="Save employee information" onPress={saveEmployee} />
+                  </>}
+                  {modal === 'attendance' && <>
+                    <Text style={styles.fieldLabel}>Attendance status</Text>
+                    <View style={styles.choiceRow}>{['Present', 'Late', 'On leave', 'Absent'].map((status) => <Pressable key={status} onPress={() => setDraft({ ...draft, attendance: status, ...(status === 'On leave' || status === 'Absent' ? { punchIn: '—', punchOut: '—', breakIn: '—', breakOut: '—', lunchOut: '—', lunchIn: '—' } : {}) })} style={[styles.choice, draft.attendance === status && styles.choiceActive]}><Text style={[styles.choiceText, draft.attendance === status && styles.choiceTextActive]}>{status}</Text></Pressable>)}</View>
+                    {(draft.attendance === 'Present' || draft.attendance === 'Late') && <>
+                      <Field label="Punch in · HH:MM" value={draft.punchIn || ''} onChangeText={(value) => setDraft({ ...draft, punchIn: value })} placeholder="09:00" />
+                      <Field label="Punch out · HH:MM" value={draft.punchOut || ''} onChangeText={(value) => setDraft({ ...draft, punchOut: value })} placeholder="17:00" />
+                      <Field label="Break in · HH:MM" value={draft.breakIn || ''} onChangeText={(value) => setDraft({ ...draft, breakIn: value })} placeholder="12:30" />
+                      <Field label="Break out · HH:MM" value={draft.breakOut || ''} onChangeText={(value) => setDraft({ ...draft, breakOut: value })} placeholder="13:00" />
+                      <Field label="Lunch out · HH:MM" value={draft.lunchOut || ''} onChangeText={(value) => setDraft({ ...draft, lunchOut: value })} placeholder="13:10" />
+                      <Field label="Lunch in · HH:MM" value={draft.lunchIn || ''} onChangeText={(value) => setDraft({ ...draft, lunchIn: value })} placeholder="13:40" />
+                    </>}
+                    {draft.attendance === 'Present' && <Text style={styles.bodyText}>Record the employee’s available punch and break times.</Text>}
+                    {draft.attendance === 'Late' && <Text style={styles.bodyText}>{lateByMinutes(draft.punchIn, draft.shift) === null ? `Enter a punch-in time to compare with the ${draft.shift} shift.` : `Late by ${lateByMinutes(draft.punchIn, draft.shift)} minutes from the scheduled shift start.`}</Text>}
+                    <Text style={styles.fieldLabel}>Leave record</Text>
+                    <View style={styles.choiceRow}>{['None', 'Annual', 'Sick', 'Emergency', 'Casual'].map((type) => <Pressable key={type} onPress={() => setDraft({ ...draft, leaveType: type })} style={[styles.choice, (draft.leaveType || 'None') === type && styles.choiceActive]}><Text style={[styles.choiceText, (draft.leaveType || 'None') === type && styles.choiceTextActive]}>{type}</Text></Pressable>)}</View>
+                    {(draft.leaveType || 'None') !== 'None' && <Field label="Leave days" value={String(draft.leaveDays || '0')} onChangeText={(value) => setDraft({ ...draft, leaveDays: value })} keyboardType="numeric" />}
+                    <Field label="Extra leave days" value={String(draft.extraLeaves || '0')} onChangeText={(value) => setDraft({ ...draft, extraLeaves: value })} keyboardType="numeric" />
+                    {draft.attendance === 'On leave' && <View style={styles.notice}><Text style={styles.noticeTitle}>On leave</Text><Text style={styles.noticeText}>Punch and break times will be cleared. Recorded non-casual leave: {(draft.leaves || []).filter((leave) => leave.type !== 'Casual').map((leave) => `${leave.type} (${leave.days} day${leave.days === 1 ? '' : 's'})`).join(', ') || 'none'} · {countedLeaveDays(draft.leaves || [])} total days.</Text></View>}
+                    {draft.attendance === 'Absent' && <View style={styles.notice}><Text style={styles.noticeTitle}>Absent</Text><Text style={styles.noticeText}>No punch or break times apply. Existing times will be cleared when you save.</Text></View>}
+                    <Button title="Save attendance and times" onPress={saveAttendance} />
+                  </>}
+                  {modal === 'employeeDetail' && selectedEmployee && <>
+                    <View style={styles.detailBlock}><Text style={styles.detailLabel}>EMPLOYEE</Text><Text style={styles.detailValue}>{selectedEmployee.name} · {displayEmployeeId(selectedEmployee)} · {selectedEmployee.title}</Text><Text style={styles.bodyText}>{selectedEmployee.email} · {selectedEmployee.phone}</Text><Text style={styles.bodyText}>{selectedEmployee.department} · Shift {selectedEmployee.shift}</Text>{isSuper && <><Text style={styles.bodyText}>DOB {selectedEmployee.dob || '—'} · Gender {selectedEmployee.gender || '—'}</Text><Text style={styles.bodyText}>Address: {selectedEmployee.residentialAddress || '—'}</Text><Text style={styles.bodyText}>Emergency: {selectedEmployee.emergencyContact || '—'}</Text><Text style={styles.bodyText}>Aadhaar: {selectedEmployee.aadhaarNumber || '—'} · PAN: {selectedEmployee.panNumber || '—'}</Text></>}</View>
+                    {isSuper && <View style={styles.detailBlock}><Text style={styles.detailLabel}>BANK INFORMATION</Text><Text style={styles.detailValue}>{selectedEmployee.bankDetails?.accountHolderName || selectedEmployee.name} · {selectedEmployee.bankDetails?.bankName || '—'}</Text><Text style={styles.bodyText}>A/C {selectedEmployee.bankDetails?.accountNumber || '—'} ({selectedEmployee.bankDetails?.accountType || '—'})</Text><Text style={styles.bodyText}>IFSC {selectedEmployee.bankDetails?.ifscCode || '—'} · Branch {selectedEmployee.bankDetails?.branchName || '—'}</Text></View>}
+                    <View style={styles.detailBlock}><Text style={styles.detailLabel}>LEAVES · CL EXCLUDED</Text><Text style={styles.detailValue}>{countedLeaveDays(selectedEmployee.leaves)} days · {emergencyDays(selectedEmployee.leaves)} emergency</Text><Text style={styles.bodyText}>Casual leave is excluded from the total.</Text></View>
+                    {renderAttendanceCalendar(selectedEmployee)}
+                    {isSuper && <Button title="Edit personal information" variant="soft" onPress={() => showModal('editEmployee', { ...selectedEmployee })} />}
+                    <Button title={isSuper ? 'Edit daily attendance' : 'Edit daily attendance, leave and extra leave'} variant="outline" onPress={() => showModal('attendance', { ...selectedEmployee, leaveType: 'None', leaveDays: '0', extraLeaves: String(employeeExtraLeaveDays(selectedEmployee)) })} />
+                  </>}
+                  {modal === 'loanEdit' && isSuper && <>
+                    {!draft.loanId ? <>
+                      <Text style={styles.fieldLabel}>Loan recipient type</Text>
+                      <View style={styles.choiceRow}>{[
+                        { value: 'employee', label: 'Employee' },
+                        { value: 'admin', label: 'Admin' },
+                      ].map((option) => <Pressable key={option.value} onPress={() => setDraft({ ...draft, personType: option.value, personId: '', personIds: [] })} style={[styles.choice, draft.personType === option.value && styles.choiceActive]}>
+                        <Text style={[styles.choiceText, draft.personType === option.value && styles.choiceTextActive]}>{option.label}</Text>
+                      </Pressable>)}</View>
+                      <LoanRecipientPicker
+                        personType={draft.personType || 'employee'}
+                        people={draft.personType === 'admin' ? activeAdmins : activeEmployees}
+                        selectedIds={Array.isArray(draft.personIds) ? draft.personIds : (draft.personId ? [draft.personId] : [])}
+                        onChangeSelectedIds={(personIds) => setDraft({ ...draft, personIds, personId: personIds[0] || '' })}
+                        loanBalanceFn={loanBalance}
+                      />
+                    </> : <View style={styles.notice}>
+                      <Text style={styles.noticeTitle}>{loanEditPerson?.name || 'Loan recipient'} · {draft.personType === 'employee' ? displayEmployeeId(loanEditPerson) : displayAdminId(loanEditPerson)} · {draft.personType === 'employee' ? 'Employee' : 'Admin'}</Text>
+                      <Text style={styles.noticeText}>Update the existing loan record. Payroll repayment history is retained.</Text>
+                    </View>}
+                    <Field label="Loan amount (INR)" value={draft.loanAmount || ''} onChangeText={(value) => setDraft({ ...draft, loanAmount: value })} keyboardType="numeric" />
+                    <Field label="Loan issue date" value={draft.loanIssueDate || ''} onChangeText={(value) => setDraft({ ...draft, loanIssueDate: value })} inputType="date" />
+                    <Field label="Repayment duration (months)" value={draft.repaymentMonths || ''} onChangeText={(value) => setDraft({ ...draft, repaymentMonths: value })} keyboardType="numeric" />
+                    <Field label="Monthly repayment amount (INR)" value={draft.monthlyRepayment || ''} onChangeText={(value) => setDraft({ ...draft, monthlyRepayment: value })} keyboardType="numeric" />
+                    <Field label="Reason / remarks" value={draft.loanReason || ''} onChangeText={(value) => setDraft({ ...draft, loanReason: value })} multiline />
+                    {Number(draft.loanAmount) > 0 && Number(draft.monthlyRepayment) > 0 && Number(draft.repaymentMonths) > 0 && <Text style={styles.caption}>Scheduled installments: {Math.ceil(Number(draft.loanAmount) / Number(draft.monthlyRepayment))}; final installment is capped at the remaining balance.</Text>}
+                    <View style={styles.rowActions}>
+                      <Button title={draft.loanId ? 'Save loan changes' : 'Record loan'} small onPress={saveLoanRecord} />
+                      <Button title="Cancel" variant="outline" small onPress={() => setModal(null)} />
+                    </View>
+                  </>}
+                  {modal === 'payroll' && <>
+                    <Text style={styles.bodyText}>For {draft.name}. Amounts are monthly INR values.</Text>
+                    {!isSuper && <View style={styles.notice}><Text style={styles.noticeTitle}>Super Admin review required</Text><Text style={styles.noticeText}>Your changes are submitted for approval. Payroll records and payment status remain unchanged until approved.</Text></View>}
+                    <Field label="Base salary" value={String(draft.base ?? '')} onChangeText={(value) => setDraft({ ...draft, base: value, extraLeaveDeduction: String(calculateExtraLeaveDeduction(value, draft.extraLeaves)) })} keyboardType="numeric" />
+                    <Field label="Overtime earnings" value={String(draft.overtime ?? '')} onChangeText={(value) => setDraft({ ...draft, overtime: value })} keyboardType="numeric" editable={false} />
+                    <Field label="ESI deduction" value={String(draft.esi ?? '')} onChangeText={(value) => setDraft({ ...draft, esi: value })} keyboardType="numeric" />
+                    <Field label="PF deduction" value={String(draft.pf ?? '')} onChangeText={(value) => setDraft({ ...draft, pf: value })} keyboardType="numeric" />
+                    <Field label="Extra leave days" value={String(draft.extraLeaves ?? '0')} onChangeText={(value) => setDraft({ ...draft, extraLeaves: value, extraLeaveDeduction: String(calculateExtraLeaveDeduction(draft.base, value)) })} keyboardType="numeric" />
+                    <Field label="Extra leave deduction" value={Number(draft.extraLeaves) > 0 ? String(draft.extraLeaveDeduction ?? '0') : '0'} onChangeText={(value) => setDraft({ ...draft, extraLeaveDeduction: Number(draft.extraLeaves) > 0 ? value : '0' })} keyboardType="numeric" />
+                    {(isSuper || hasLoanAccess) && loanBalance(draft) > 0 && <View style={styles.loanSummary}>
+                      <Text style={styles.fieldLabel}>Employee loan</Text>
+                      <Text style={styles.bodyText}>Original loan: {money(draft.loanPrincipal)} · Remaining balance: {money(loanBalance(draft))}</Text>
+                      <Text style={styles.bodyText}>Monthly repayment: {money(draft.loanMonthlyRepayment || payrollDraftLoanDeduction(draft, payrollMonth))} · starts {draft.loanStartMonth || payrollMonth} · {loanMonthsRemaining(draft)} months remaining</Text>
+                      <Text style={styles.bodyText}>This month’s salary deduction: {money(payrollDraftLoanDeduction(draft, payrollMonth))}</Text>
+                    </View>}
+                    {isSuper && <>
+                      <Text style={styles.fieldLabel}>Payment status</Text>
+                      <View style={styles.choiceRow}>{['Pending', 'Paid'].map((status) => <Pressable key={status} onPress={() => setDraft({ ...draft, paid: status === 'Paid' })} style={[styles.choice, (!!draft.paid) === (status === 'Paid') && styles.choiceActive]}><Text style={[styles.choiceText, (!!draft.paid) === (status === 'Paid') && styles.choiceTextActive]}>{status}</Text></Pressable>)}</View>
+                      <PaymentMethodFields
+                        method={draft.paymentMethod || ''}
+                        details={draft.paymentDetails || {}}
+                        amount={payrollDraftNetSalary(draft, payrollMonth)}
+                        bankDetails={employees.find((employee) => employee.id === draft.id)?.bankDetails}
+                        onBankDetailsUpdate={(bankDetails) => savePayrollBankDetails('employee', draft.id, bankDetails)}
+                        onMethodChange={(paymentMethod) => setDraft({ ...draft, paymentMethod, paymentDetails: { ...(draft.paymentDetails || {}), paymentDate: draft.paymentDetails?.paymentDate || currentDate() } })}
+                        onDetailsChange={(paymentDetails) => setDraft({ ...draft, paymentDetails })}
+                      />
+                    </>}
+                    <Text style={styles.calculatedNet}>Calculated net salary: {money(payrollDraftNetSalary(draft, payrollMonth))}</Text>
+                    <View style={styles.rowActions}>
+                      <Button title="Save" small onPress={() => savePayroll()} />
+                      <Button title="Cancel" variant="outline" small onPress={() => setModal(null)} />
+                    </View>
+                  </>}
+                  {modal === 'adminSalary' && <>
+                    <Field label="Monthly salary" value={String(draft.salaryText || '')} onChangeText={(value) => setDraft({ ...draft, salaryText: value })} keyboardType="numeric" />
+                    <Field label="Overtime earnings (calculated automatically)" value={money(overtimeBonus(draft))} editable={false} />
+                    <Field label="ESI deduction" value={String(draft.esiText ?? '0')} onChangeText={(value) => setDraft({ ...draft, esiText: value })} keyboardType="numeric" />
+                    <Field label="PF deduction" value={String(draft.pfText ?? '0')} onChangeText={(value) => setDraft({ ...draft, pfText: value })} keyboardType="numeric" />
+                    <Field label="Extra leave days (from admin attendance; Casual Leave excluded)" value={String(draft.extraLeaveText ?? '0')} editable={false} />
+                    <Field label="Extra leave deduction" value={Number(draft.extraLeaveText) > 0 ? String(calculateExtraLeaveDeduction(draft.salaryText, draft.extraLeaveText)) : '0'} editable={false} />
+                    {loanBalance(draft) > 0 && <View style={styles.loanSummary}>
+                      <Text style={styles.fieldLabel}>Admin loan</Text>
+                      <Text style={styles.bodyText}>Original loan: {money(draft.loanPrincipal)} · Remaining balance: {money(loanBalance(draft))}</Text>
+                      <Text style={styles.bodyText}>Monthly repayment: {money(draft.loanMonthlyRepayment || payrollDraftLoanDeduction(draft, payrollMonth))} · starts {draft.loanStartMonth || payrollMonth} · {loanMonthsRemaining(draft)} months remaining</Text>
+                      <Text style={styles.bodyText}>This month’s salary deduction: {money(payrollDraftLoanDeduction(draft, payrollMonth))}</Text>
+                    </View>}
+                    <Text style={styles.fieldLabel}>Payment status</Text><View style={styles.choiceRow}>{['Pending', 'Paid'].map((status) => <Pressable key={status} onPress={() => setDraft({ ...draft, paid: status === 'Paid' })} style={[styles.choice, (!!draft.paid) === (status === 'Paid') && styles.choiceActive]}><Text style={[styles.choiceText, (!!draft.paid) === (status === 'Paid') && styles.choiceTextActive]}>{status}</Text></Pressable>)}</View>
+                    <PaymentMethodFields
+                      method={draft.paymentMethod || ''}
+                      details={draft.paymentDetails || {}}
+                      amount={payrollDraftAdminNetSalary(draft, payrollMonth)}
+                      bankDetails={admins.find((admin) => admin.id === draft.id)?.bankDetails}
+                      onBankDetailsUpdate={(bankDetails) => savePayrollBankDetails('admin', draft.id, bankDetails)}
+                      onMethodChange={(paymentMethod) => setDraft({ ...draft, paymentMethod, paymentDetails: { ...(draft.paymentDetails || {}), paymentDate: draft.paymentDetails?.paymentDate || currentDate() } })}
+                      onDetailsChange={(paymentDetails) => setDraft({ ...draft, paymentDetails })}
+                    />
+                    <View style={styles.rowActions}>
+                      <Button title="Save" small onPress={() => saveAdminSalary()} />
+                      <Button title="Cancel" variant="outline" small onPress={() => setModal(null)} />
+                    </View>
+                  </>}
+                </ScrollView>
+              </View></View>
+            </>}
+        </Modal>
+      </View>
     </MotionContext.Provider>
   );
 }
@@ -4258,6 +5002,7 @@ const styles = StyleSheet.create({
   signedAvatar: { width: 34, height: 34, borderRadius: 12, backgroundColor: '#EAF0FF', alignItems: 'center', justifyContent: 'center' },
   signedAvatarText: { color: COLORS.blue, fontSize: 11, fontWeight: '800' },
   signedName: { color: COLORS.ink, fontSize: 11, fontWeight: '700' },
+  sidebarSignedName: { color: COLORS.white },
   signedNameCompact: { fontSize: 10 },
   signedRole: { color: COLORS.muted, fontSize: 10, marginTop: 2 },
   topbarUserDetailsCompact: { maxWidth: 72 },
@@ -4302,7 +5047,8 @@ const styles = StyleSheet.create({
   metricValue: { color: COLORS.ink, fontSize: 25, fontWeight: '800', marginTop: 7 },
   metricDetail: { color: '#7D8AA0', fontSize: 10, marginTop: 5 },
   dashboardColumns: { flexDirection: 'row', flexWrap: 'wrap', gap: 16, alignItems: 'flex-start' },
-  panel: { backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.line, borderRadius: 10, padding: 19, marginBottom: 16, shadowColor: '#172B4D', shadowOpacity: 0.035, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 1 },
+  panel: { backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.line, borderRadius: 10, padding: 19, marginBottom: 16, shadowColor: '#172B4D', shadowOpacity: 0.035, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 1, overflow: 'visible' },
+  panelRaised: { zIndex: 50, elevation: 12, overflow: 'visible' },
   growPanel: { flexGrow: 2, flexBasis: 440 },
   dataTable: { width: '100%' },
   tableHeader: { minHeight: 40, backgroundColor: '#F2F4F7', borderRadius: 7, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, gap: 11 },
@@ -4312,6 +5058,7 @@ const styles = StyleSheet.create({
   tdStrong: { flex: 1, color: COLORS.ink, fontSize: 11, fontWeight: '700' },
   tdSmall: { color: '#7D8AA0', fontSize: 9, marginTop: 4 },
   tableCell: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+  employeeActionsCell: { flex: 4.5, flexDirection: 'row', alignItems: 'center', flexWrap: 'nowrap', gap: 6 },
   badge: { alignSelf: 'flex-start', borderRadius: 20, paddingHorizontal: 9, paddingVertical: 5 },
   badge_blue: { backgroundColor: COLORS.paleBlue },
   badge_green: { backgroundColor: COLORS.paleGreen },
@@ -4341,15 +5088,18 @@ const styles = StyleSheet.create({
   rowActions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginTop: 15, gap: 6 },
   bodyText: { color: '#5F6F85', fontSize: 12, lineHeight: 18, marginTop: 6 },
   searchInput: { height: 44, backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.line, borderRadius: 10, paddingHorizontal: 14, marginBottom: 16, color: COLORS.ink, fontSize: 12 },
-  reportControls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 12 },
-  reportEmployeeField: { flex: 1, minWidth: 240, position: 'relative', zIndex: 2 },
+  reportControls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 12, overflow: 'visible' },
+  reportControlsRaised: { zIndex: 50, overflow: 'visible' },
+  reportEmployeeField: { flex: 1, minWidth: 240, position: 'relative', zIndex: 60, overflow: 'visible' },
   reportMonthField: { width: 170 },
   selectControl: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingHorizontal: 13, backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.line, borderRadius: 8 },
   selectControlText: { flex: 1, color: COLORS.ink, fontSize: 13 },
   selectControlArrow: { color: COLORS.muted, fontSize: 17 },
-  selectOptions: { position: 'absolute', top: 72, left: 0, right: 0, maxHeight: 240, backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.line, borderRadius: 8, zIndex: 5, shadowColor: '#172B4D', shadowOpacity: 0.12, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 },
-  selectOption: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingHorizontal: 12, borderBottomWidth: 1, borderColor: COLORS.line },
-  selectOptionText: { flex: 1, color: COLORS.ink, fontSize: 12 },
+  selectOptions: { position: 'absolute', top: '100%', marginTop: 4, left: 0, right: 0, maxHeight: 280, backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.line, borderRadius: 8, zIndex: 100, shadowColor: '#172B4D', shadowOpacity: 0.16, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 16 },
+  selectOption: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingVertical: 10, paddingHorizontal: 14, borderBottomWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white },
+  selectOptionActive: { backgroundColor: COLORS.paleBlue, borderLeftWidth: 3, borderLeftColor: COLORS.blue },
+  selectOptionText: { flex: 1, color: COLORS.ink, fontSize: 13, lineHeight: 18 },
+  selectOptionTextActive: { color: COLORS.blue, fontWeight: '700' },
   caption: { color: '#7D8AA0', fontSize: 10, lineHeight: 16, marginTop: 13 },
   empty: { padding: 26, alignItems: 'center' },
   emptyText: { color: '#8995A7', fontSize: 12 },
@@ -4418,6 +5168,48 @@ const styles = StyleSheet.create({
   calendarLegendText: { color: COLORS.muted, fontSize: 9 },
   holidayRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderTopWidth: 1, borderColor: COLORS.line, paddingVertical: 6 },
   detailBlock: { borderBottomWidth: 1, borderColor: COLORS.line, paddingBottom: 13, marginBottom: 13 },
+  dobCalendarCard: { marginTop: -6, marginBottom: 14, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: COLORS.line, backgroundColor: '#FAFBFD' },
+  dobCalendarHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  dobYearToggle: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 6, backgroundColor: COLORS.paleBlue },
+  dobCalendarTitle: { color: COLORS.ink, fontSize: 13, fontWeight: '700' },
+  dobYearToggleHint: { color: COLORS.blue, fontSize: 11, fontWeight: '700' },
+  dobYearScroll: { maxHeight: 190 },
+  dobYearGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingVertical: 4 },
+  dobYearCell: { width: '23%', paddingVertical: 8, borderRadius: 6, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, alignItems: 'center' },
+  dobYearCellActive: { backgroundColor: COLORS.blue, borderColor: COLORS.blue },
+  dobYearText: { color: COLORS.ink, fontSize: 12, fontWeight: '600' },
+  dobYearTextActive: { color: COLORS.white },
+  dobDayBlank: { flex: 1, height: 34 },
+  dobDayCell: { flex: 1, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 6, margin: 1 },
+  dobDaySelected: { backgroundColor: COLORS.blue },
+  dobDayDisabled: { opacity: 0.35 },
+  dobDayText: { color: COLORS.ink, fontSize: 12, fontWeight: '600' },
+  dobDayTextSelected: { color: COLORS.white, fontWeight: '700' },
+  dobDayTextDisabled: { color: COLORS.muted },
+  paymentForm: { marginTop: 4 },
+  neftAutofillBox: { backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: COLORS.line, borderRadius: 10, padding: 14, marginTop: 4, marginBottom: 14 },
+  neftCardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingBottom: 10, marginBottom: 6, borderBottomWidth: 1, borderColor: COLORS.line },
+  neftAutofillLabel: { color: COLORS.ink, fontSize: 13, fontWeight: '800' },
+  neftEditBtn: { paddingVertical: 5, paddingHorizontal: 10, borderRadius: 6, backgroundColor: COLORS.paleBlue, borderWidth: 1, borderColor: '#CFE0FF' },
+  neftEditBtnText: { color: COLORS.blue, fontSize: 11, fontWeight: '700' },
+  neftDetailsList: { marginTop: 2 },
+  neftDetailRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, paddingVertical: 8, borderBottomWidth: 1, borderColor: '#EAF0F5' },
+  neftDetailRowLast: { borderBottomWidth: 0, paddingBottom: 2 },
+  neftDetailLabel: { color: '#536278', fontSize: 12, fontWeight: '700' },
+  neftDetailValue: { color: COLORS.ink, fontSize: 12, fontWeight: '600' },
+  neftEditFields: { marginTop: 8 },
+  neftUtrWrap: { marginTop: 2 },
+  selectedChipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 },
+  selectedChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 5, paddingHorizontal: 10, borderRadius: 16, backgroundColor: COLORS.paleBlue, borderWidth: 1, borderColor: '#B8D0FF' },
+  selectedChipText: { color: COLORS.blue, fontSize: 12, fontWeight: '700' },
+  selectedChipRemove: { paddingHorizontal: 2 },
+  selectedChipRemoveText: { color: COLORS.blue, fontSize: 12, fontWeight: '800' },
+  inlineDropdownPanel: { marginTop: 6, borderWidth: 1, borderColor: COLORS.line, borderRadius: 8, backgroundColor: COLORS.white, shadowColor: '#172B4D', shadowOpacity: 0.12, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 },
+  inlineDropdownSearch: { height: 42, paddingHorizontal: 12, borderBottomWidth: 1, borderColor: COLORS.line, color: COLORS.ink, fontSize: 13, backgroundColor: '#FAFBFD' },
+  inlineDropdownList: { maxHeight: 220 },
+  inlineDropdownOptionDisabled: { opacity: 0.55, backgroundColor: '#F8F9FC' },
+  inlineDropdownCheck: { color: COLORS.muted, fontSize: 14, fontWeight: '800', width: 20, textAlign: 'center' },
+  inlineDropdownCheckActive: { color: COLORS.blue },
 });
 
 export default App;
